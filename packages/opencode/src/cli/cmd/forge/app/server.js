@@ -1871,14 +1871,15 @@ function ensureFmmApi(force = false) {
       path.join(FMM_ENGINE_DIR, 'venv_fmm', 'Scripts'),
     ];
     fmmEnv.PATH = [fmmEnv.PATH, ...extraPath.filter(p => fs.existsSync(p))].filter(Boolean).join(path.delimiter);
+    const fmmLog = fs.openSync(path.join(__dirname, 'fmm-api.log'), 'a');
     const child = spawn(py, [path.join('api', 'server.py')], {
       cwd: FMM_ENGINE_DIR,
       env: fmmEnv,
-      stdio: 'ignore',
+      stdio: ['ignore', fmmLog, fmmLog],
       windowsHide: true,
     });
-    child.on('exit', () => { if (fmmApiProc === child) fmmApiProc = null; });
-    child.on('error', () => { if (fmmApiProc === child) fmmApiProc = null; });
+    child.on('exit', () => { if (fmmApiProc === child) fmmApiProc = null; try { fs.closeSync(fmmLog) } catch {} });
+    child.on('error', () => { if (fmmApiProc === child) fmmApiProc = null; try { fs.closeSync(fmmLog) } catch {} });
     fmmApiProc = child;
     fmmLastUsed = Date.now();
   } catch (e) { console.error('[fmm] falha ao iniciar api/server.py:', e.message); }
