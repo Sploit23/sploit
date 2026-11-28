@@ -327,6 +327,11 @@ crédito de nuvem), pergunta complexa continua indo pro Coordenador
   Servidor (sempre-on, headless) é o endpoint estável: apontar o
   opencode/Claude Code pra ele com modelo `fmm-local`, sem depender de
   qual piloto está acordado.
+- Dois ajustes necessários pra o spawn feito pelo Serviço funcionar: o
+  `PATH` do filho precisa incluir os diretórios CUDA (senão `llama.dll`
+  não carrega — `Failed to load shared library`), e `n_ctx` do
+  `api/server.py` teve que cair de 20480 pra 8192 (20480 dava
+  `Failed to create llama_context` na GTX 1050 Ti de 4 GB).
 
 ## Coordenador (terminal cross-PC, via MCP)
 

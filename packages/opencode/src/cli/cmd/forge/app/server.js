@@ -1861,9 +1861,19 @@ function ensureFmmApi(force = false) {
   if (fmmApiProc && !fmmApiProc.killed) return;
   try {
     const py = path.join(FMM_ENGINE_DIR, 'venv_fmm', 'Scripts', 'python.exe');
+    const fmmEnv = { ...CHILD_ENV };
+    const extraPath = [
+      'C:\\Program Files\\NVIDIA GPU Computing Toolkit\\CUDA\\bin',
+      'C:\\Program Files\\NVIDIA GPU Computing Toolkit\\CUDA\\libnvvp',
+      'D:\\CUDA\\v13.1\\bin\\x64',
+      'D:\\CUDA\\v13.1\\bin',
+      'C:\\Program Files\\NVIDIA Corporation\\NVIDIA App\\NvDLISR',
+      path.join(FMM_ENGINE_DIR, 'venv_fmm', 'Scripts'),
+    ];
+    fmmEnv.PATH = [fmmEnv.PATH, ...extraPath.filter(p => fs.existsSync(p))].filter(Boolean).join(path.delimiter);
     const child = spawn(py, [path.join('api', 'server.py')], {
       cwd: FMM_ENGINE_DIR,
-      env: CHILD_ENV,
+      env: fmmEnv,
       stdio: 'ignore',
       windowsHide: true,
     });

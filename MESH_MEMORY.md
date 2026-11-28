@@ -52,3 +52,4 @@ malha (Sploit-Forge)").
 - Projetos na malha (PWA): `FORGE_MESH_PROJECTS` de cada piloto deve listar todos os aliases que ele deve ver, incluindo as cópias espelhadas.
 - Alias canônico do motor local na malha: `FMM` (path `D:/FMM_MASTER_STABLE_V5.4_SLIM` no Escritorio), incluído no `FORGE_MESH_PROJECTS` dos pilotos e do Servidor.
 - Ponte do modelo: usar o Servidor como endpoint OpenAI-compatible fixo (`/api/llm/v1/chat/completions`, modelo `fmm-local`); ele repassa a inferência pra máquina com GPU. O motor acorda só na primeira pergunta e dorme após 10 min parado, pra não atrapalhar o uso normal do PC.
+- Quando um processo filho do Serviço do Windows precisa de CUDA (llama.cpp/FMM), o `PATH` enxuto do LocalSystem não serve: é preciso acrescentar explicitamente os diretórios `NVIDIA GPU Computing Toolkit\CUDA\bin` / `D:\CUDA\v*\bin`. Sem isso o erro é `Failed to load shared library 'llama.dll'`, não falta de DLL no venv.
