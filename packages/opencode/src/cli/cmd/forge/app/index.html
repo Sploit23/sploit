@@ -27,7 +27,7 @@ body{
     radial-gradient(circle at 15% 0%,#3ef0d81a,transparent 55%),
     radial-gradient(circle at 88% 10%,#ef4fd814,transparent 50%),
     repeating-linear-gradient(to bottom,transparent 0,transparent 2px,#ffffff07 3px);
-  color:var(--tx);font:14px/1.5 Inter,"Segoe UI",system-ui,-apple-system,sans-serif;-webkit-tap-highlight-color:transparent
+  color:var(--tx);font:14px/1.55 ui-monospace,SFMono-Regular,"JetBrains Mono",Menlo,Consolas,monospace;-webkit-tap-highlight-color:transparent;letter-spacing:-.01em
 }
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .screen{display:none;max-width:760px;margin:auto;padding:max(20px,env(safe-area-inset-top)) 20px calc(28px + env(safe-area-inset-bottom))}
@@ -220,6 +220,11 @@ body.with-nav #nav{display:flex}
   #nav{top:0;left:0;bottom:0;width:220px;flex-direction:column;border-right:1px solid var(--ln);border-bottom:none;padding:22px 12px;gap:2px}
   .navbrand{padding:0 10px 18px}
   .navitem{width:100%;padding:10px 12px;font-size:13px}
+  /* colchete só cabe aqui -- no layout de celular .navitem vira coluna
+     (ícone em cima do texto) e o colchete ficaria estranho acima/abaixo
+     em vez de do lado. */
+  .navitem.on::before{content:'[';color:var(--purple);margin-right:-3px}
+  .navitem.on::after{content:']';color:var(--purple);margin-left:-3px}
   .navspacer{flex:1}
   body.with-nav .screen.on{margin-left:252px;margin-right:auto;max-width:1040px}
 }
@@ -848,8 +853,8 @@ async function refreshOrders(){
     } else if(t.status==='waiting_approval'){
       ai.append(document.createTextNode(t.question||t.reply||'precisa da sua autorização pra continuar.'));
       const row=h('div','approve');
-      const deny=h('button','','negar');
-      const allow=h('button','allow','permitir');
+      const deny=h('button','','[d] negar');
+      const allow=h('button','allow','[a] permitir');
       deny.onclick=()=>{deny.disabled=allow.disabled=true;call('POST','/api/task/'+encodeURIComponent(t.id)+'/approve',{approved:false}).then(refreshOrders).catch(e=>alert(e.message||e))};
       allow.onclick=()=>{deny.disabled=allow.disabled=true;call('POST','/api/task/'+encodeURIComponent(t.id)+'/approve',{approved:true}).then(refreshOrders).catch(e=>alert(e.message||e))};
       row.append(deny,allow);ai.append(row);
