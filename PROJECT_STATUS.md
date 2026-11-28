@@ -332,6 +332,10 @@ crédito de nuvem), pergunta complexa continua indo pro Coordenador
   não carrega — `Failed to load shared library`), e `n_ctx` do
   `api/server.py` teve que cair de 20480 pra 8192 (20480 dava
   `Failed to create llama_context` na GTX 1050 Ti de 4 GB).
+- Cold start do motor leva ~3 min (carrega 2.5 GB na GPU), então o
+  `waitFmmApi()` espera até 5 min antes de desistir. O tempo gasto é só
+  na primeira pergunta depois do boot/do sleep; depois responde rápido
+  (ponte Servidor → Escritorio → motor respondeu `56` e `81` nos testes).
 
 ## Coordenador (terminal cross-PC, via MCP)
 

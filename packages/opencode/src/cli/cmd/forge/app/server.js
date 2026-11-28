@@ -1892,7 +1892,7 @@ setInterval(() => {
 }, 60000).unref();
 // retry mais longo que waitOpenCodeServe -- esse processo carrega um
 // modelo de verdade na GPU no startup, não é só um servidor Node leve.
-async function waitFmmApi(tries = 40) {
+async function waitFmmApi(tries = 600) {
   for (let i = 0; i < tries; i++) {
     try { const r = await fetch(`http://127.0.0.1:${FMM_API_PORT}/health`, { signal: AbortSignal.timeout(2000) }); if (r.ok) return true } catch {}
     await new Promise(r => setTimeout(r, 500));
