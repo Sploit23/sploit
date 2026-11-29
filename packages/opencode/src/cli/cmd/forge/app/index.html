@@ -307,9 +307,9 @@ body.with-nav #nav{display:flex}
   </div>
   <div class="devstrip" id="devstrip"></div>
   <div class="quick">
-    <button id="quickorders">⚡ Pedidos</button>
-    <button id="quickbots">🤖 Bots</button>
-    <button id="quickupdate">🔄 Atualizar PCs</button>
+    <button id="quickorders">» Pedidos</button>
+    <button id="quickbots">Bots</button>
+    <button id="quickupdate">↻ Atualizar PCs</button>
   </div>
   <div class="central-body" id="centralbody">
     <pre id="boot" class="mono"></pre>
@@ -709,8 +709,8 @@ $('#quickupdate').onclick=async e=>{
     for(const d of list){try{await call('POST','/api/check-updates',{dnsName:d.dnsName})}catch{}}
     await call('POST','/api/check-updates',{});
     b.textContent='✓ iniciado';
-  }catch(err){alert(err.message||err);b.textContent='🔄 Atualizar PCs'}
-  setTimeout(()=>{b.disabled=false;b.textContent='🔄 Atualizar PCs'},4000);
+  }catch(err){alert(err.message||err);b.textContent='↻ Atualizar PCs'}
+  setTimeout(()=>{b.disabled=false;b.textContent='↻ Atualizar PCs'},4000);
 };
 $('#netretry').onclick=async()=>{setNet(true);await refreshDevices();await refreshOrders();await refresh()};
 $('#chatback').onclick=closeChat;
