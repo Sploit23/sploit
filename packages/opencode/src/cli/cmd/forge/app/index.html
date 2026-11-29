@@ -14,8 +14,21 @@
 <title>Sploit-Forge</title>
 <link rel="stylesheet" href="/vendor/xterm.min.css">
 <style>
-:root{--bg:#05070d;--panel:#11131f;--ln:#1f2436;--mu:#7b85a3;--tx:#eef1fb;--blue:#3ef0d8;--purple:#a855f7;--pink:#ef4fd8;--ok:#2dd4a5;--er:#ff4d6a}
+:root{--bg:#05070d;--panel:#11131f;--ln:#1f2436;--mu:#7b85a3;--tx:#eef1fb;--blue:#3ef0d8;--purple:#a855f7;--pink:#ef4fd8;--ok:#2dd4a5;--er:#ff4d6a;--r:14px}
 *{box-sizing:border-box}html,body{height:100%;margin:0}
+body.farol{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;letter-spacing:0}
+body.farol .mono,body.farol .tag,body.farol .bubble.ai,body.farol .tbar b,body.farol .keys button{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+#netbanner{display:none;position:fixed;z-index:36;top:0;left:0;right:0;padding:calc(6px + env(safe-area-inset-top)) 12px 8px;background:#2a0e18;border-bottom:1px solid var(--er);color:#ffd7df;font-size:12px;gap:8px;align-items:center;justify-content:center}
+#netbanner.on{display:flex}
+#netbanner button{padding:4px 10px;font-size:11px;border-color:var(--er)}
+.sk{position:relative;overflow:hidden;border-radius:6px;background:#121a2a;color:transparent!important}
+.sk::after{content:'';position:absolute;inset:0;transform:translateX(-100%);background:linear-gradient(90deg,transparent,#ffffff14,transparent);animation:sh 1.2s infinite}
+@keyframes sh{to{transform:translateX(100%)}}
+body.stats-loading #stats .m b{color:transparent;background:linear-gradient(90deg,#121a2a,#ffffff14,#121a2a);background-size:200% 100%;animation:shbg 1.2s linear infinite}
+@keyframes shbg{to{background-position:-200% 0}}
+.quick{display:flex;gap:8px;flex:none;padding:0 18px 12px}
+.quick button{flex:1;padding:9px 6px;font-size:12px;border-radius:12px}
+@media(prefers-reduced-motion:reduce){.sk::after{animation:none}body.stats-loading #stats .m b{animation:none;background:#121a2a}}
 /* fundo com profundidade -- não é mais um chapado só, tem glow sutil
    nos cantos (igual tela de verdade refletindo luz) + uma scanline bem
    fraca pra dar o toque técnico, sem custo de JS nenhum. */
@@ -267,6 +280,7 @@ body.with-nav #nav{display:flex}
 <body>
 
 <div id="pcbar"><span class="pcbl">PCs</span><div id="pcblist"></div><button class="pcb pilot" id="pcbpilot" title="Escolher outro piloto">⚡ piloto</button><button class="pcb pilot" id="pcbpair" title="Parear outro aparelho">📱 parear</button><button class="pcb hub" id="pcbhub" title="Painel de PCs">☰ todos</button></div>
+<div id="netbanner"><span>sem conexão com a malha — ligue o Tailscale</span><button id="netretry">tentar de novo</button></div>
 
 <div class="screen" id="login">
   <div class="top"><div class="brand"><b>Sploit-Forge</b><small>PRIVATE NODE</small></div></div>
@@ -293,6 +307,11 @@ body.with-nav #nav{display:flex}
     <div class="hd"><span class="tag" id="mode">● link ok</span><button id="centralorders" title="Pedidos">⚡</button><button id="pushbtn" title="notificações">🔕</button><button id="newp" title="novo projeto">+ projeto</button></div>
   </div>
   <div class="devstrip" id="devstrip"></div>
+  <div class="quick">
+    <button id="quickorders">⚡ Pedidos</button>
+    <button id="quickbots">🤖 Bots</button>
+    <button id="quickupdate">🔄 Atualizar PCs</button>
+  </div>
   <div class="central-body" id="centralbody">
     <pre id="boot" class="mono"></pre>
     <div id="stats">
@@ -343,6 +362,8 @@ body.with-nav #nav{display:flex}
     <div class="lbl" style="margin-top:14px">Atualização</div>
     <button id="setupdate" class="tag">verificar atualizações</button>
     <div class="mu" id="setupdatelog" style="margin-top:8px"></div>
+    <div class="lbl" style="margin-top:14px">Visual</div>
+    <button id="setfarol" class="tag"></button>
     <div class="lbl" style="margin-top:14px">Coordenador</div>
     <button id="setcli" class="tag"></button>
   </div>
@@ -447,7 +468,8 @@ const show=id=>{
   else disconnectEvents();
 };
 const ago=t=>{const s=Math.max(0,Date.now()/1e3-t);return s<60?'agora':s<3600?Math.floor(s/60)+' min':s<86400?Math.floor(s/3600)+' h':Math.floor(s/86400)+' d'};
-const api=async p=>{const r=await fetch(p,{headers:{Authorization:'Bearer '+TOKEN}});if(r.status===401)throw 401;return r.json()};
+const setNet=ok=>{const b=$('#netbanner');if(b)b.classList.toggle('on',!ok)};
+const api=async p=>{try{const r=await fetch(p,{headers:{Authorization:'Bearer '+TOKEN}});if(r.status===401)throw 401;if(!r.ok)throw r.status;setNet(true);return r.json()}catch(e){if(e!==401)setNet(false);throw e}};
 const n0=Date.now()/1e3;
 const DEMO_P=[
  {name:'control-hub',path:'~/projects/control-hub',alive:true,last:n0-120,snap:['> adicionar auth no painel','✓ editou src/auth.ts','aguardando sua resposta…']},
@@ -679,6 +701,19 @@ function openCentralMenu(){
 }
 $('#centralbrand').onclick=openCentralMenu;
 $('#centralorders').onclick=$('#centralcont').onclick=()=>show('orders');
+$('#quickorders').onclick=()=>show('orders');
+$('#quickbots').onclick=()=>show('bots');
+$('#quickupdate').onclick=async e=>{
+  const b=e.currentTarget;b.disabled=true;b.textContent='atualizando…';
+  try{
+    const list=(KNOWN_DEVICES||[]).filter(d=>d.online&&d.dnsName);
+    for(const d of list){try{await call('POST','/api/check-updates',{dnsName:d.dnsName})}catch{}}
+    await call('POST','/api/check-updates',{});
+    b.textContent='✓ iniciado';
+  }catch(err){alert(err.message||err);b.textContent='🔄 Atualizar PCs'}
+  setTimeout(()=>{b.disabled=false;b.textContent='🔄 Atualizar PCs'},4000);
+};
+$('#netretry').onclick=async()=>{setNet(true);await refreshDevices();await refreshOrders();await refresh()};
 $('#chatback').onclick=closeChat;
 $('#chatsend').onclick=sendChat;
 $('#chatinput').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();sendChat()}});
@@ -891,6 +926,12 @@ function toggleEngine(){ordEngine=ORD_ENGINES[(ORD_ENGINES.indexOf(ordEngine)+1)
 $('#ordengine').onclick=toggleEngine;
 $('#setengine').onclick=toggleEngine;
 paintOrdEngine();
+const paintFarol=()=>{
+  document.body.classList.toggle('farol',localStorage.forge_farol==='1');
+  const b=$('#setfarol');if(b)b.textContent='Visual: '+(document.body.classList.contains('farol')?'nativo':'terminal');
+};
+$('#setfarol').onclick=()=>{localStorage.forge_farol=localStorage.forge_farol==='1'?'0':'1';paintFarol()};
+paintFarol();
 function sendOrder(text){
   const v=String(text!==undefined?text:($('#ordinput')||{}).value||'').trim();
   if(!v)return;
@@ -986,7 +1027,7 @@ async function refreshDevices(){
 // SELF_NAME guarda o nome desta máquina separado do que está em #host
 // agora (que pode estar mostrando outro device) -- "renomear este PC"
 // precisa saber qual é "este PC" independente do que está na tela.
-let devMachine='local',SELF_NAME='',IS_MAIN_PC=false;
+let devMachine='local',SELF_NAME='',IS_MAIN_PC=false,statsReady=false;
 // "atualizado há X" por PC -- não é número de versão, é só uma forma
 // simples de ver que o auto-update passou por ali recentemente (mtime do
 // próprio server.js, resetado sozinho sempre que ele é reescrito).
@@ -996,6 +1037,7 @@ async function stats(m){
   try{
     const qs=m!=='local'?('?machine='+encodeURIComponent(m)):'';
     const s=DEMO?{cpu:15+Math.random()*30,mem:62,up:196000,host:'forge-node-01',screen:true,desktop:true,updatedAt:Date.now()-3600000}:await api('/api/stats'+qs);
+    if(!statsReady){statsReady=true;document.body.classList.remove('stats-loading')}
     $('#vc').textContent=Math.round(s.cpu)+'%';$('#bc').style.width=Math.min(100,s.cpu)+'%';
     $('#vm').textContent=Math.round(s.mem)+'%';$('#bm').style.width=s.mem+'%';
     const d=Math.floor(s.up/86400),hr=Math.floor(s.up%86400/3600);$('#vu').textContent=d+'d '+hr+'h';
@@ -1028,7 +1070,7 @@ async function init(){
   catch(e){if(e===401){show('login');return}DEMO=true;$('#mode').textContent='● demo';start(DEMO_P)}
 }
 function start(ps){
-  show('home');boot();PRJ_ALL=ps;renderPrjDevices();renderList(applyPrjFilter(ps));renderCentralProjects();stats();refreshDevices();
+  show('home');boot();PRJ_ALL=ps;renderPrjDevices();renderList(applyPrjFilter(ps));renderCentralProjects();document.body.classList.add('stats-loading');stats();refreshDevices();
   clearInterval(timer);timer=setInterval(()=>{stats();refreshDevices()},5000);
   clearInterval(thinkTimer);pollThink();thinkTimer=setInterval(pollThink,2000);
   clearInterval(ordTimer);refreshOrders();ordTimer=setInterval(()=>{if(document.getElementById('orders').classList.contains('on'))refreshOrders()},4000);

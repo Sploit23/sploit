@@ -2,7 +2,7 @@
 
 Documento pra qualquer agente de IA (ou pessoa) que vá continuar o
 desenvolvimento a partir daqui, sem precisar reconstruir o contexto do
-zero. Escrito em 2026-10-28, atualizado em 2026-11-23.
+zero. Escrito em 2026-10-28, atualizado em 2026-11-29.
 
 ## O que é isso
 
@@ -675,3 +675,27 @@ feita.
   atalho na mão) formaliza isso. O Bit Electron antigo pode continuar
   rodando em paralelo até alguém fechar manualmente; os dois não
   conflitam (só leem a mesma API).
+
+## Farol leve no PWA + scaffold iOS — 29/11
+
+Pedido do usuário: manter o PWA leve (num arquivo só) com cara de
+"Farol", e ao mesmo tempo deixar o código-base de um app iOS nativo
+pra controlar os PCs/pilotos, terminal e IA.
+
+- PWA: `index.html` ganhou modo Farol (toggle persistido em
+  `localStorage.forge_farol`), banner de conexão, skeletons, atalhos
+  rápidos e tratamento de erro/offline centralizado em `api()`. Continua
+  arquivo único; `assets.ts` foi regenerado como manda o workflow.
+- Validação feita: `new Function()` no `<script>` (60432 chars),
+  `bun run lint` (0 errors) e `bun run --cwd packages/opencode typecheck`
+  limpos. `refresh()` existe e o retry agora aguarda as três rotinas.
+- Novo diretório `apps/ios/Farol/` com projeto SwiftPM pronto pra
+  xtool (`Package.swift`, `xtool.yml`, `.bsp/xtool.json`) e SwiftUI:
+  Pilotos, Pedidos, IA, Projetos e Ajustes. O token fica no Keychain,
+  o endereço do servidor no `UserDefaults`, e há registro manual de
+  device token APNs até existir AppDelegate/entitlements completos.
+- O app nativo **não foi compilado nem instalado**: este ambiente não
+  tem xtool/Swift e WSL falha no serviço LocalSystem; instalar exige
+  Apple Team ID, `Xcode.xip`, UDID, USB e confiança no dispositivo.
+- Commit+push autorizados pelo usuário e feitos nesta sessão. O PWA
+  novo chega ao celular via auto-update (ou na hora com o botão 🔄).
