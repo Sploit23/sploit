@@ -96,8 +96,7 @@ button.ic{padding:6px 9px;font-size:12px}
 .icongrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:18px 8px;padding:4px 0}
 .icon{display:flex;flex-direction:column;align-items:center;gap:7px;background:transparent;border:0;padding:0;text-align:center;min-width:0;transition:transform .12s}
 .icon:active{transform:scale(.92)}
-.icon .ig{position:relative;width:58px;height:58px;border-radius:17px;display:flex;align-items:center;justify-content:center;box-shadow:0 4px 10px -2px #00000055,inset 0 1px 0 #ffffff26}
-.icon .ig svg{filter:drop-shadow(0 1px 1px #00000030)}
+.icon .ig{position:relative;width:58px;height:58px;border-radius:12px;display:flex;align-items:center;justify-content:center;background:#0d1320;border:1px solid var(--ln);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:25px;line-height:1}
 .icon .ig .dot{position:absolute;right:-3px;bottom:-3px;width:14px;height:14px;border-radius:50%;background:#4a5568;border:3px solid var(--bg)}
 .icon .ig .dot.on{background:var(--ok);box-shadow:0 0 6px #22c55e80}
 .icon .ig .think{position:absolute;right:2px;bottom:10px;width:7px;height:7px;background:#fff}
@@ -279,7 +278,7 @@ body.with-nav #nav{display:flex}
 </head>
 <body>
 
-<div id="pcbar"><span class="pcbl">PCs</span><div id="pcblist"></div><button class="pcb pilot" id="pcbpilot" title="Escolher outro piloto">⚡ piloto</button><button class="pcb pilot" id="pcbpair" title="Parear outro aparelho">📱 parear</button><button class="pcb hub" id="pcbhub" title="Painel de PCs">☰ todos</button></div>
+<div id="pcbar"><span class="pcbl">PCs</span><div id="pcblist"></div><button class="pcb pilot" id="pcbpilot" title="Escolher outro piloto">◆ piloto</button><button class="pcb pilot" id="pcbpair" title="Parear outro aparelho">parear</button><button class="pcb hub" id="pcbhub" title="Painel de PCs">☰ todos</button></div>
 <div id="netbanner"><span>sem conexão com a malha — ligue o Tailscale</span><button id="netretry">tentar de novo</button></div>
 
 <div class="screen" id="login">
@@ -293,9 +292,9 @@ body.with-nav #nav{display:flex}
 
 <nav id="nav">
   <div class="navbrand brand"><b>Sploit-Forge</b></div>
-  <button class="navitem" data-go="home">🏠 Central</button>
-  <button class="navitem" data-go="bots">🤖 Bots</button>
-  <button class="navitem" data-go="settings">⚙️ Ajustes</button>
+  <button class="navitem" data-go="home">Central</button>
+  <button class="navitem" data-go="bots">Bots</button>
+  <button class="navitem" data-go="settings">Ajustes</button>
   <div class="navspacer"></div>
 </nav>
 
@@ -304,7 +303,7 @@ body.with-nav #nav{display:flex}
   <div class="top">
     <div class="bitpwa" id="pbit"><span class="biteyes"><i></i><i></i></span></div>
     <div class="brand tappable" id="centralbrand"><b>Central</b><span class="chev">▾</span></div>
-    <div class="hd"><span class="tag" id="mode">● link ok</span><button id="centralorders" title="Pedidos">⚡</button><button id="pushbtn" title="notificações">🔕</button><button id="newp" title="novo projeto">+ projeto</button></div>
+    <div class="hd"><span class="tag" id="mode">● link ok</span><button id="centralorders" title="Pedidos">»</button><button id="pushbtn" title="notificações">○</button><button id="newp" title="novo projeto">+ projeto</button></div>
   </div>
   <div class="devstrip" id="devstrip"></div>
   <div class="quick">
@@ -320,7 +319,7 @@ body.with-nav #nav{display:flex}
       <div class="m"><i>UPTIME</i><b id="vu">–</b><u><s id="bu" style="width:100%;opacity:.25"></s></u></div>
       <div class="m"><i>ATUALIZADO</i><b id="vat">–</b><u><s id="bat" style="width:100%;opacity:.25"></s></u></div>
     </div>
-    <div><button class="go" id="centralcont" style="width:100%">⚡ Pedidos — continuar no PC selecionado</button></div>
+    <div><button class="go" id="centralcont" style="width:100%">» Pedidos — continuar no PC selecionado</button></div>
     <div>
       <div class="lbl">Projetos <a id="centralallprojects">ver todos</a></div>
       <div class="projrow" id="centralprojects"></div>
@@ -332,13 +331,13 @@ body.with-nav #nav{display:flex}
   </div>
   <div class="composer">
     <div class="route" id="centralroute">
-      <button class="routebtn" data-route="local">🧠 local</button>
-      <button class="routebtn on" data-route="coordenador">🧭 coordenador</button>
+      <button class="routebtn" data-route="local">~ local</button>
+      <button class="routebtn on" data-route="coordenador">@ coordenador</button>
     </div>
     <div class="inrow">
       <input id="centralinput" placeholder="pergunta ou dá uma instrução…">
-      <button id="centralmic" style="display:none" title="ditar">🎤</button>
-      <a id="centralmicfb" href="#" target="_blank" style="display:none" title="o iOS bloqueia o microfone dentro do app instalado -- abre a mesma tela num navegador normal pra ditar">🌐</a>
+      <button id="centralmic" style="display:none" title="ditar">●</button>
+      <a id="centralmicfb" href="#" target="_blank" style="display:none" title="o iOS bloqueia o microfone dentro do app instalado -- abre a mesma tela num navegador normal pra ditar">↗</a>
       <button id="centralsend" class="go">➤</button>
     </div>
   </div>
@@ -426,8 +425,8 @@ body.with-nav #nav{display:flex}
     <button data-k="&#27;">Esc</button><button data-k="&#9;" data-shell-only>Tab</button><button data-k="&#3;">^C</button><button data-k="&#4;" data-shell-only>^D</button>
     <button data-k="&#27;[A">↑</button><button data-k="&#27;[B">↓</button><button data-k="&#27;[D">←</button><button data-k="&#27;[C">→</button>
     <button data-k="/" data-shell-only>/</button><button data-k="-" data-shell-only>-</button><button data-k="|" data-shell-only>|</button><button data-k="~" data-shell-only>~</button><button data-k="&#13;">↵</button>
-    <button id="mic" style="display:none" title="ditar">🎤</button>
-    <a id="micfallback" href="#" target="_blank" style="display:none" title="o iOS bloqueia o microfone dentro do app instalado -- abre a mesma tela num navegador normal pra ditar">🌐 ditar no navegador</a>
+    <button id="mic" style="display:none" title="ditar">●</button>
+    <a id="micfallback" href="#" target="_blank" style="display:none" title="o iOS bloqueia o microfone dentro do app instalado -- abre a mesma tela num navegador normal pra ditar">↗ ditar no navegador</a>
   </div>
 </div>
 
@@ -484,16 +483,16 @@ async function boot(){
   setInterval(()=>{const nz=el.querySelector('.noise');if(nz&&!document.hidden)nz.textContent=bits(16)},450);
 }
 // cor consistente por nome (mesmo projeto = sempre a mesma cor, sem
-// precisar guardar nada) -- hash simples da string vira o tom do
-// gradiente do "ícone do app".
+// precisar guardar nada) -- hash simples da string vira o tom do glifo do
+// "ícone do app" (texto colorido, sem gradiente/tile -- pegada de terminal).
 function iconColor(name){
   let hash=0;for(let i=0;i<name.length;i++)hash=(hash*31+name.charCodeAt(i))>>>0;
   const hue=hash%360;
-  return 'linear-gradient(135deg,hsl('+hue+',70%,58%),hsl('+((hue+45)%360)+',70%,40%))';
+  return 'hsl('+hue+',70%,64%)';
 }
-// pasta desenhada (não o emoji achatado) -- corpo + risco da aba, com um
-// toque de sombra pra ter profundidade de verdade em cima do tile colorido.
-const FOLDER_SVG='<svg viewBox="0 0 24 24" width="30" height="30" fill="none"><path d="M3 6.8A1.8 1.8 0 0 1 4.8 5h3.9c.5 0 1 .25 1.3.66l1.1 1.5c.3.4.8.64 1.3.64h7A1.8 1.8 0 0 1 21 9.6v7.6A1.8 1.8 0 0 1 19.2 19H4.8A1.8 1.8 0 0 1 3 17.2V6.8Z" fill="#fff" fill-opacity=".97"/><path d="M3 9.6h18" stroke="#000" stroke-opacity=".08"/></svg>';
+// glifos monoespaçados no lugar do ícone de pasta/arquivo desenhado --
+// mesma pegada de terminal do Bit (área de trabalho), nada de SVG/gradiente.
+const GLYPH_PROJECT='▣',GLYPH_FOLDER='▸',GLYPH_FILE='▫';
 // três gestos num ícone só, igual qualquer tela de apps de celular:
 // toque rápido = ação principal (iniciar conversa); segurar sem mover =
 // menu; segurar E arrastar = mover pra outro dispositivo (solta em cima
@@ -579,7 +578,7 @@ function renderPrjDevices(){
   const D=$('#prjdevs');if(!D)return;D.replaceChildren();
   const setFilter=f=>{prjFilter=f;renderPrjDevices();renderList(applyPrjFilter(PRJ_ALL))};
   const all=mk('todos',()=>setFilter('all'));all.classList.toggle('on',prjFilter==='all');D.append(all);
-  const local=mk('🖥️ este PC',()=>setFilter('local'));local.classList.toggle('on',prjFilter==='local');D.append(local);
+  const local=mk('este PC',()=>setFilter('local'));local.classList.toggle('on',prjFilter==='local');D.append(local);
   KNOWN_DEVICES.filter(d=>d.token).forEach(d=>{
     const b=mk(d.hostname||d.dnsName,()=>setFilter(d.dnsName));
     b.classList.toggle('on',prjFilter===d.dnsName);
@@ -593,8 +592,8 @@ function renderList(ps){
   ps.forEach(p=>{
     const remote=p.machine&&p.machine!=='local';
     const btn=h('button','icon'),ig=h('span','ig');
-    ig.innerHTML=FOLDER_SVG;
-    ig.style.background=iconColor(p.name);
+    ig.textContent=GLYPH_PROJECT;
+    ig.style.color=iconColor(p.name);
     const dot=h('span','dot '+(p.alive?'on':'')),tk=h('span','think');
     tk.dataset.name=p.name;ig.append(dot,tk);
     btn.append(ig,h('b',0,p.name));
@@ -614,7 +613,7 @@ function renderCentralProjects(){
   if(!recent.length){L.append(h('div','mu','nenhum projeto ainda'));return}
   recent.forEach(p=>{
     const btn=h('button','icon'),ig=h('span','ig');
-    ig.innerHTML=FOLDER_SVG;ig.style.background=iconColor(p.name);
+    ig.textContent=GLYPH_PROJECT;ig.style.color=iconColor(p.name);
     const dot=h('span','dot '+(p.alive?'on':'')),tk=h('span','think');
     tk.dataset.name=p.name;ig.append(dot,tk);
     btn.append(ig,h('b',0,p.name));
@@ -643,8 +642,8 @@ async function sendChat(){
     thinking.textContent=r.reply||'(sem resposta)';
   }catch(e){thinking.textContent='Erro: '+e.message;thinking.classList.add('err')}
 }
-/* ---------- feed/composer da Central -- conversa com o motor local (🧠,
-   /api/triagem) ou o Coordenador (🧭, /api/coordinator/prompt), igual ao
+/* ---------- feed/composer da Central -- conversa com o motor local (~,
+   /api/triagem) ou o Coordenador (@, /api/coordinator/prompt), igual ao
    que o chat de projeto já faz, só que embutida na própria tela Central
    em vez de abrir uma tela cheia. ---------- */
 let centralRoute='coordenador';
@@ -667,7 +666,7 @@ async function sendCentral(){
   const v=$('#centralinput').value.trim();if(!v)return;
   $('#centralinput').value='';
   addCentralBubble('me',v);
-  const routeTag=centralRoute==='local'?'🧠 local':'🧭 coordenador';
+  const routeTag=centralRoute==='local'?'~ local':'@ coordenador';
   const thinking=addCentralBubble('ai','__thinking__',routeTag);
   try{
     if(DEMO){thinking.set('(modo demo — sem sessão real pra despachar)');return}
@@ -689,13 +688,13 @@ $('#centralallprojects').onclick=()=>{show('projects');refresh()};
 function openCentralMenu(){
   sheet(
     h('b',0,'Central'),
-    mk('🏠 Central — onde você está agora',closeSheet),
-    mk('⚡ Pedidos — continuar o projeto no PC selecionado',()=>{closeSheet();show('orders')}),
-    mk('🤖 Bots — quem está na malha',()=>{closeSheet();show('bots')}),
-    mk('⚙️ Ajustes — projeto fixado, motor e atualização',()=>{closeSheet();show('settings')}),
-    mk('📁 Projetos — grade completa',()=>{closeSheet();show('projects');refresh()}),
-    mk('🗂️ Arquivos — navegar entre PCs',()=>{closeSheet();openExplorer()}),
-    mk('📲 Pareamento — QR pra outro aparelho',()=>{closeSheet();show('devices');openPairing()}),
+    mk('Central — onde você está agora',closeSheet),
+    mk('» Pedidos — continuar o projeto no PC selecionado',()=>{closeSheet();show('orders')}),
+    mk('Bots — quem está na malha',()=>{closeSheet();show('bots')}),
+    mk('Ajustes — projeto fixado, motor e atualização',()=>{closeSheet();show('settings')}),
+    mk('Projetos — grade completa',()=>{closeSheet();show('projects');refresh()}),
+    mk('Arquivos — navegar entre PCs',()=>{closeSheet();openExplorer()}),
+    mk('Pareamento — QR pra outro aparelho',()=>{closeSheet();show('devices');openPairing()}),
     mk('cancelar',closeSheet)
   );
 }
@@ -782,7 +781,7 @@ function mergeDevices(online,known){
 function openDeviceMenu(d){
   const nodes=[h('b',0,d.hostname||d.dnsName),mk('✎ renomear',()=>{closeSheet();renameDevice(d)})];
   if(d.token){
-    nodes.push(mk('🔄 atualizar',e=>checkUpdates(e.target,d.dnsName)));
+    nodes.push(mk('↻ atualizar',e=>checkUpdates(e.target,d.dnsName)));
     nodes.push(mk('entrar → (abre o link dele, pra terminal de verdade)',()=>{closeSheet();openDevice(d)},'go'));
   }
   nodes.push(mk('cancelar',closeSheet));
@@ -826,7 +825,7 @@ function renderPcBar(all){
   list.append(self);
   (all||[]).filter(d=>d.online&&d.token).forEach(d=>{
     const b=h('button','pcb'+(devMachine===d.dnsName?' active':''));
-    b.append(h('span','d'),document.createTextNode((d.pilot?'⚡ ':'')+(d.hostname||d.dnsName)));
+    b.append(h('span','d'),document.createTextNode((d.pilot?'◆ ':'')+(d.hostname||d.dnsName)));
     b.onclick=()=>switchDevice(d.dnsName);
     list.append(b);
   });
@@ -861,7 +860,7 @@ async function openPilotPicker(){
 }
 $('#pcbpilot').onclick=openPilotPicker;
 // atalho pra QR/link de pareamento direto da barra de topo -- mesma ação
-// de tocar em 📲 Pareamento na nav, só que acessível sem precisar achar
+// de tocar em "Pareamento" na nav, só que acessível sem precisar achar
 // a aba (pedido real: usuário entrou num sheet/modal e não via mais a nav).
 $('#pcbpair').onclick=()=>{closeSheet();show('devices');openPairing()};
 // --- Pedidos: "pede e ele faz" (ver /api/task no server.js) --------------
@@ -882,7 +881,7 @@ async function refreshOrders(){
     me.append(document.createTextNode(t.text));
     feed.append(me);
     const ai=h('div','bubble ai'+(t.status==='error'?' err':''));
-    ai.append(h('span','bubbletag',(t.status==='running'?'⚙️ ':t.status==='queued'?'⏳ ':t.status==='waiting_approval'?'⏸ ':t.status==='error'?'⚠️ ':'✅ ')+(ORD_LABEL[t.status]||t.status)+(t.machine?' · '+t.machine:'')));
+    ai.append(h('span','bubbletag',(t.status==='running'?'~ ':t.status==='queued'?'… ':t.status==='waiting_approval'?'⏸ ':t.status==='error'?'⚠ ':'✓ ')+(ORD_LABEL[t.status]||t.status)+(t.machine?' · '+t.machine:'')));
     if(t.status==='running'||t.status==='queued'){
       const dots=h('span','typingdots');dots.innerHTML='<i></i><i></i><i></i>';ai.append(dots);
     } else if(t.status==='waiting_approval'){
@@ -908,9 +907,9 @@ function renderOrdChips(){
   const box=$('#ordchips');if(!box)return;
   const items=[],seen=new Set();
   const pinned=localStorage.forge_project||'sploit';
-  if(pinned){seen.add(pinned);items.push({label:'📌 '+pinned,ins:'projeto '+pinned})}
-  (KNOWN_DEVICES||[]).forEach(d=>{const n=d.hostname||d.dnsName;if(n)items.push({label:'🖥️ '+n,ins:n})});
-  (PRJ_ALL||[]).forEach(p=>{if(p.name&&!seen.has(p.name)){seen.add(p.name);items.push({label:'📁 '+p.name,ins:'projeto '+p.name})}});
+  if(pinned){seen.add(pinned);items.push({label:pinned,ins:'projeto '+pinned})}
+  (KNOWN_DEVICES||[]).forEach(d=>{const n=d.hostname||d.dnsName;if(n)items.push({label:n,ins:n})});
+  (PRJ_ALL||[]).forEach(p=>{if(p.name&&!seen.has(p.name)){seen.add(p.name);items.push({label:p.name,ins:'projeto '+p.name})}});
   box.replaceChildren();
   if(!items.length){box.append(h('span','mu','sem dispositivos/projetos ainda'));return}
   items.slice(0,10).forEach(it=>{
@@ -1122,14 +1121,14 @@ function openMenu(p){
     mk('▶ claude',()=>{closeSheet();openTerm(p,'claude')}),
     mk('▶ shell',()=>{closeSheet();openTerm(p,'shell')}),
   );
-  nodes.push(mk('💬 iniciar conversa (foco só neste projeto)',()=>openChat(p)));
+  nodes.push(mk('$ iniciar conversa (foco só neste projeto)',()=>openChat(p)));
   if(remote)nodes.push(mk('↻ nova conversa (zera a sessão)',()=>act(()=>del(p,'session')).then(()=>openChat(p))));
   else nodes.push(mk('↻ nova conversa (zera a sessão)',async()=>{try{await del(p,'session');closeSheet();openTerm(p,'new')}catch(e){alert(e.message)}}));
   nodes.push(
     mk('■ encerrar sessão (libera RAM)',()=>act(()=>del(p,'session'))),
-    mk('📤 mover para outro dispositivo…',()=>sendToDevice(p)),
+    mk('➤ mover para outro dispositivo…',()=>sendToDevice(p)),
     mk('⌫ remover da lista (mantém os arquivos)',()=>act(()=>del(p,'list'))),
-    mk('🗑 apagar do PC…',()=>confirmDel(p),'dg'),
+    mk('✕ apagar do PC…',()=>confirmDel(p),'dg'),
     mk('cancelar',closeSheet));
   sheet(...nodes);
 }
@@ -1195,14 +1194,14 @@ function openSelfMenu(){
   sheet(
     h('b',0,SELF_NAME||'este PC'),
     mk('✎ renomear',()=>{closeSheet();renameSelf()}),
-    mk('🔄 atualizar',e=>checkUpdates(e.target)),
+    mk('↻ atualizar',e=>checkUpdates(e.target)),
     mk('cancelar',closeSheet)
   );
 }
 
 /* ---------- explorer: navegar, usar como projeto, baixar ---------- */
 let brCur='',brMachine='local',brDirs=[],brFiles=[];
-const EX_ICONS={home:'🏠',desktop:'🖥️',documents:'📄',downloads:'⬇️',pictures:'🖼️',music:'🎵',videos:'🎬',drive:'💾'};
+const EX_ICONS={home:'~',desktop:'▦',documents:'▤',downloads:'↓',pictures:'▥',music:'♪',videos:'▶',drive:'▮'};
 const fmtSize=n=>n<1024?n+'B':n<1048576?(n/1024).toFixed(1)+'KB':(n/1048576).toFixed(1)+'MB';
 const fmtDate=ts=>{
   if(!ts)return'—';
@@ -1221,9 +1220,6 @@ async function downloadFile(p,name){
     URL.revokeObjectURL(url);
   }catch(e){alert(e.message)}
 }
-// folha com cantinho dobrado -- mesmo estilo (branco, sombra sutil) do
-// FOLDER_SVG, só pra arquivo em vez de pasta.
-const FILE_SVG='<svg viewBox="0 0 24 24" width="26" height="26" fill="none"><path d="M6 3.8A1 1 0 0 1 7 2.8h7.2l4 4v12.6a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3.8Z" fill="#fff" fill-opacity=".97"/><path d="M14.2 2.8v3.4a1 1 0 0 0 1 1h3.2" stroke="#000" stroke-opacity=".12" stroke-width="1"/></svg>';
 async function useAsProject(p){
   try{await call('POST','/api/projects',{path:p});show('projects');refresh()}catch(e){alert(e.message)}
 }
@@ -1253,7 +1249,7 @@ function wireHold(el,onHold){
   el.addEventListener('touchcancel',()=>clearTimeout(timer));
 }
 function openFileMenu(entry,isDir){
-  const nodes=[h('b',0,(isDir?'📁 ':'📄 ')+entry.name),
+  const nodes=[h('b',0,(isDir?GLYPH_FOLDER:GLYPH_FILE)+' '+entry.name),
     h('div','mu',entry.path+(isDir?'':'\n'+fmtSize(entry.size)+' · '+fmtDate(entry.modified)))];
   nodes.push(mk('⬇ baixar'+(isDir?' (.tar.gz)':''),()=>{closeSheet();downloadFile(entry.path,entry.name+(isDir?'.tar.gz':''))},'go'));
   if(isDir&&brMachine==='local')nodes.push(mk('usar esta pasta como projeto',()=>{closeSheet();useAsProject(entry.path)}));
@@ -1292,7 +1288,7 @@ function renderBrList(){
   const match=x=>!q||String(x.name||'').toLowerCase().includes(q);
   brDirs.filter(match).forEach(d=>{
     const btn=h('button','icon'),ig=h('span','ig');
-    ig.innerHTML=FOLDER_SVG;ig.style.background='linear-gradient(135deg,#64748b,#3f4a5c)';
+    ig.textContent=GLYPH_FOLDER;ig.style.color='var(--blue)';
     btn.append(ig,h('b',0,d.name));
     btn.onclick=()=>brGo(d.path);
     if(brMachine==='local')wireIcon(btn,d,()=>openFileMenu(d,true),hostname=>sendFileDrop(d,hostname));
@@ -1301,7 +1297,7 @@ function renderBrList(){
   });
   brFiles.filter(match).forEach(f=>{
     const btn=h('button','icon'),ig=h('span','ig');
-    ig.innerHTML=FILE_SVG;ig.style.background='linear-gradient(135deg,#475569,#2f3a47)';
+    ig.textContent=GLYPH_FILE;ig.style.color='var(--mu)';
     btn.append(ig,h('b',0,f.name));
     btn.onclick=()=>downloadFile(f.path,f.name);
     if(brMachine==='local')wireIcon(btn,f,()=>openFileMenu(f,false),hostname=>sendFileDrop(f,hostname));
@@ -1314,7 +1310,7 @@ async function renderShortcuts(){
   let root;try{root=await api('/api/browse'+(brMachine!=='local'?'?machine='+encodeURIComponent(brMachine):''))}catch{return}
   const S=$('#exside');S.replaceChildren();
   (root.dirs||[]).forEach(d=>{
-    const b=mk((EX_ICONS[d.kind]||'📁')+' '+d.name,()=>{brGo(d.path);document.querySelectorAll('#exside button').forEach(x=>x.classList.toggle('on',x===b))});
+    const b=mk((EX_ICONS[d.kind]||GLYPH_FOLDER)+' '+d.name,()=>{brGo(d.path);document.querySelectorAll('#exside button').forEach(x=>x.classList.toggle('on',x===b))});
     S.append(b);
   });
   return root;
@@ -1323,7 +1319,7 @@ async function renderShortcuts(){
 // device conhecido com token (mesma lista que o dropdock de Projetos usa).
 function renderExDevices(){
   const D=$('#exdevs');D.replaceChildren();
-  const local=mk('🖥️ este PC',()=>switchMachine('local'));
+  const local=mk('este PC',()=>switchMachine('local'));
   local.classList.toggle('on',brMachine==='local');
   D.append(local);
   KNOWN_DEVICES.filter(d=>d.token).forEach(d=>{
@@ -1492,7 +1488,7 @@ async function refreshPushBtn(){
   try{
     const reg=await navigator.serviceWorker.ready;
     const sub=await reg.pushManager.getSubscription();
-    $('#pushbtn').textContent=sub?'🔔':'🔕';
+    $('#pushbtn').textContent=sub?'●':'○';
   }catch{}
 }
 async function togglePush(){
