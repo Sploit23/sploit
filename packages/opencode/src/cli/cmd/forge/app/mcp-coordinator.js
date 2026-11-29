@@ -34,10 +34,11 @@ async function listAllProjects(ctx) {
   const local = await fetchJson(`http://127.0.0.1:${ctx.port}/api/projects`, ctx.token);
   for (const p of local || []) out.push({ ...p, alias: p.name, directory: p.path, machine: 'local' });
   const known = await fetchJson(`http://127.0.0.1:${ctx.port}/api/known-devices`, ctx.token);
-  for (const d of known || []) {
+  const remotes = await Promise.all((known || []).map(async d => {
     const remote = await fetchJson(`https://${d.dnsName}/api/projects`, d.token);
-    for (const p of remote || []) out.push({ ...p, alias: p.name, directory: p.path, machine: d.dnsName, token: d.token });
-  }
+    return (remote || []).map(p => ({ ...p, alias: p.name, directory: p.path, machine: d.dnsName, token: d.token }));
+  }));
+  for (const group of remotes) out.push(...group);
   return out;
 }
 

@@ -1066,8 +1066,14 @@ function switchDevice(m){
   renderPcBar(KNOWN_DEVICES);
 }
 async function init(){
-  try{const ps=(await api('/api/all-projects')).map(e=>({...e,name:e.alias,path:e.directory}));start(ps)}
-  catch(e){if(e===401){show('login');return}DEMO=true;$('#mode').textContent='● demo';start(DEMO_P)}
+  let ps;
+  try{ps=(await api('/api/projects')).map(e=>({...e,name:e.name,path:e.path}))}
+  catch(e){if(e===401){show('login');return}DEMO=true;$('#mode').textContent='● demo';ps=DEMO_P}
+  start(ps);
+  api('/api/all-projects').then(all=>{
+    PRJ_ALL=all.map(e=>({...e,name:e.alias,path:e.directory}));
+    renderPrjDevices();renderList(applyPrjFilter(PRJ_ALL));renderCentralProjects();
+  }).catch(()=>{});
 }
 function start(ps){
   show('home');boot();PRJ_ALL=ps;renderPrjDevices();renderList(applyPrjFilter(ps));renderCentralProjects();document.body.classList.add('stats-loading');stats();refreshDevices();
