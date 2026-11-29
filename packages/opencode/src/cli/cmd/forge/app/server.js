@@ -1634,10 +1634,21 @@ let updateFailStreak = 0, updateFailSince = 0;
 async function checkForUpdates() {
   if (!WIN) return;
   try {
-    const remote = await (await fetchFresh(UPDATE_BASE + 'server.js')).text();
+    // Busca TODOS os arquivos do UPDATE_FILES antes de decidir -- comparar só
+    // o server.js (como era antes) deixava passar batido qualquer atualização
+    // que mexesse SÓ em index.html/bit.js/etc: nenhum dos PCs baixava sozinho
+    // (achado em 29/11, numa troca de visual do PWA que não mexeu no
+    // server.js -- precisou aplicar na mão em vez do auto-update pegar).
+    const remoteByFile = {};
+    for (const f of UPDATE_FILES) remoteByFile[f] = await (await fetchFresh(UPDATE_BASE + f)).text();
     updateFailStreak = 0;
-    const local = fs.readFileSync(__filename, 'utf8');
-    if (remote === local) return; // já atualizado
+    const changed = UPDATE_FILES.some(f => {
+      let local = '';
+      try { local = fs.readFileSync(path.join(__dirname, f), 'utf8'); } catch {}
+      return remoteByFile[f] !== local;
+    });
+    if (!changed) return; // já atualizado, nenhum arquivo do update mudou
+    const remote = remoteByFile['server.js'];
     logUpdate('versão nova encontrada, validando antes de aplicar...');
     // nunca sobrescreve o server.js rodando sem confirmar que o novo nem tem
     // erro de sintaxe -- dev é o mesmo branch onde qualquer commit experimental
@@ -1672,8 +1683,8 @@ async function checkForUpdates() {
       try { execFileSync(`"${NPM_BIN}"`, ['install', ...missingDeps, '--silent'], { cwd: __dirname, timeout: 120000, windowsHide: true, shell: true }) }
       catch (e) { throw new Error('npm install das dependências novas falhou, abortando: ' + e.message, { cause: e }) }
     }
-    logUpdate('válido, baixando o resto e aplicando...');
-    for (const f of UPDATE_FILES) fs.writeFileSync(path.join(__dirname, f), await (await fetchFresh(UPDATE_BASE + f)).text());
+    logUpdate('válido, aplicando...');
+    for (const f of UPDATE_FILES) fs.writeFileSync(path.join(__dirname, f), remoteByFile[f]);
     logUpdate('arquivos atualizados, reiniciando com segurança...');
     spawn(process.execPath, [path.join(__dirname, 'win-service.js'), 'safe-restart'], { detached: true, stdio: 'ignore' }).unref();
   } catch (e) {
@@ -1687,13 +1698,13 @@ async function checkForUpdates() {
   }
 }
 // de 24h pra poucos minutos -- o pedido era "quando a gente subir uma
-// atualização os PCs já atualizam", sem precisar do botão manual (🔄 /
-// api/check-updates) nem esperar quase um dia. Custo é baixo: só um GET
-// pro raw.githubusercontent.com quando não muda nada, cai fora na
-// primeira comparação (remote === local).
+// atualização os PCs já atualizam", sem precisar do botão manual (↻ /
+// api/check-updates) nem esperar quase um dia. Custo é baixo: um GET por
+// arquivo do UPDATE_FILES (todos pequenos) quando nada muda, cai fora na
+// primeira comparação (changed === false).
 // de 5min pra 1min -- pedido do usuário depois da saga de bugs de 24/11:
 // quando o código novo já está correto, não tem motivo pra esperar quase
-// 5min pra ver o efeito. Custo por ciclo é só um GET ao GitHub quando
+// 5min pra ver o efeito. Custo por ciclo é só um GET por arquivo ao GitHub quando
 // nada mudou (fetchFresh já evita CDN em cache) -- barato o bastante pra
 // rodar a cada minuto sem pesar.
 if (WIN) { void checkForUpdates(); setInterval(() => void checkForUpdates(), 60 * 1000); }
