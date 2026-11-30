@@ -827,7 +827,7 @@ $kind=[Windows.Devices.Enumeration.DeviceClass,Windows.Devices.Enumeration,Conte
 $op=[Windows.Devices.Enumeration.DeviceInformation,Windows.Devices.Enumeration,ContentType=WindowsRuntime]::FindAllAsync($kind)
 $devs=AwaitOp $op ([Windows.Devices.Enumeration.DeviceInformationCollection,Windows.Devices.Enumeration,ContentType=WindowsRuntime])
 foreach($d in $devs){Write-Output ('{0}|{1}|{2}' -f $d.Id,$d.Name,$d.IsEnabled)}`;
-const AUDIO_WORKER=`param([string]$DeviceId='',[int]$SegMs=1500)
+const AUDIO_WORKER=`param([string]$DeviceId='',[int]$SegMs=5000)
 $ProgressPreference='SilentlyContinue'
 [Reflection.Assembly]::LoadFrom("C:/Windows/Microsoft.NET/Framework64/v4.0.30319/System.Runtime.WindowsRuntime.dll") | Out-Null
 function AwaitAction($op){$m=[WindowsRuntimeSystemExtensions].GetMethods()|Where-Object{$_.Name -eq 'AsTask' -and -not $_.IsGenericMethod -and $_.GetParameters().Count -eq 1}|Select-Object -First 1;$m.Invoke($null,@($op)).GetAwaiter().GetResult()|Out-Null}
