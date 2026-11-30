@@ -28,6 +28,8 @@ malha (Sploit-Forge)").
   PowerShell vira CLIXML no stderr (`#< CLIXML`); para mensagem legível,
   extrair os `<S S="Error">` e usar `$ProgressPreference='SilentlyContinue'`.
 
+- Forge (sploit): arquivos de `packages/opencode/src/cli/cmd/forge/app/` chegam aos PCs via `UPDATE_FILES` baixado de `raw.githubusercontent.com/Sploit23/sploit/dev/.../app/`, **não** via `assets.ts` (que só embute server.js/sessions-tmux.js/index.html/vendor/bit.js). Editar `mcp-coordinator.js` não exige regenerar assets.ts.
+
 ## Peculiaridades de hardware/PC conhecidas
 
 - Tailscale SSH (`tailscale set --ssh`) não é suportado no Windows —
