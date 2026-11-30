@@ -1717,6 +1717,43 @@ function logUpdate(msg) {
     fs.writeFileSync(UPDATE_LOG, prev.slice(-80).join('\n') + '\n');
   } catch {}
 }
+// mtime do server.js no instante em que ESTE processo subiu. Se o arquivo em
+// disco ficar mais novo que isso e o processo continuar vivo, é sinal de que
+// um restart anterior NÃO aconteceu (o arquivo já foi atualizado mas o
+// processo antigo segue rodando o código velho) -- ver checkForUpdates().
+const BOOT_SELF_MTIME = (() => { try { return fs.statSync(__filename).mtimeMs } catch { return 0 } })();
+let lastRestartAttempt = 0;
+// dispara o restart pelo win-service.js e SÓ loga sucesso quando o processo
+// filho realmente termina com código 0 (schtasks /create + /run ok). Antes
+// era um spawn(...).unref() fire-and-forget com log de sucesso imediato: se
+// o schtasks falhasse (ex: Acesso negado ao criar tarefa "como SYSTEM"), o
+// server.js dizia "reiniciando com segurança" e o processo antigo continuava
+// servindo código velho pra sempre, sem nenhum aviso de erro.
+function triggerSafeRestart(context) {
+  lastRestartAttempt = Date.now();
+  let child;
+  try {
+    child = spawn(process.execPath, [path.join(__dirname, 'win-service.js'), 'safe-restart'], { detached: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  } catch (e) {
+    logUpdate('ATENÇÃO: ' + context + ', mas não consegui iniciar o safe-restart: ' + (e.message || e));
+    return;
+  }
+  let out = '', err = '', settled = false;
+  child.stdout.on('data', d => { out += d; });
+  child.stderr.on('data', d => { err += d; });
+  const fail = why => {
+    if (settled) return; settled = true;
+    const detail = (err || out).replace(/\s+/g, ' ').trim().slice(0, 400);
+    logUpdate('ATENÇÃO: ' + context + ', mas o restart FALHOU (' + why + ') -- o processo antigo continua rodando código velho. Detalhe: ' + (detail || 'sem saída do filho'));
+  };
+  child.on('error', e => fail(e.message || String(e)));
+  child.on('exit', code => {
+    if (settled) return;
+    if (code === 0) { settled = true; logUpdate(context + ' -- restart agendado com sucesso (o processo novo sobe em ~1s).'); }
+    else fail('código ' + code);
+  });
+  child.unref();
+}
 // achado em 24/11, no meio de uma sessão de debug: o GitHub (CDN) às
 // vezes serve conteúdo em cache pra essa mesma URL (confirmado na mão --
 // um `?cachebust=` forçou a versão certa a aparecer quando a URL "pura"
@@ -1753,7 +1790,18 @@ async function checkForUpdates() {
       try { local = fs.readFileSync(path.join(__dirname, f), 'utf8'); } catch {}
       return remoteByFile[f] !== local;
     });
-    if (!changed) return; // já atualizado, nenhum arquivo do update mudou
+    if (!changed) {
+      // Mesmo sem mudança remota: se o ARQUIVO EM DISCO é mais novo que este
+      // processo, estamos rodando código velho (um restart anterior falhou e
+      // os arquivos já tinham sido gravados). Sem isso o processo antigo
+      // ficaria servindo código velho pra sempre, calado. Reagenda com um
+      // cooldown pra não virar tempestade de tarefas.
+      if (getUpdatedAt() > BOOT_SELF_MTIME && Date.now() - lastRestartAttempt > 5 * 60 * 1000) {
+        logUpdate('processo vivo está mais antigo que o server.js em disco (restart anterior não aconteceu?) -- reagendando');
+        triggerSafeRestart('processo desatualizado detectado');
+      }
+      return; // já atualizado, nenhum arquivo do update mudou
+    }
     const remote = remoteByFile['server.js'];
     logUpdate('versão nova encontrada, validando antes de aplicar...');
     // nunca sobrescreve o server.js rodando sem confirmar que o novo nem tem
@@ -1791,15 +1839,14 @@ async function checkForUpdates() {
     }
     logUpdate('válido, aplicando...');
     for (const f of UPDATE_FILES) fs.writeFileSync(path.join(__dirname, f), remoteByFile[f]);
-    logUpdate('arquivos atualizados, reiniciando com segurança...');
-    spawn(process.execPath, [path.join(__dirname, 'win-service.js'), 'safe-restart'], { detached: true, stdio: 'ignore' }).unref();
+    triggerSafeRestart('arquivos atualizados');
   } catch (e) {
     logUpdate('checagem falhou: ' + e.message);
     if (updateFailStreak === 0) updateFailSince = Date.now();
     updateFailStreak++;
     if (updateFailStreak >= 15 && Date.now() - updateFailSince > 10 * 60 * 1000) {
       logUpdate('checagem falhando há mais de 10min (' + updateFailStreak + 'x seguidas) -- reiniciando sozinho pra tentar sanar');
-      spawn(process.execPath, [path.join(__dirname, 'win-service.js'), 'safe-restart'], { detached: true, stdio: 'ignore' }).unref();
+      triggerSafeRestart('reinício de recuperação (checagem falhando)');
     }
   }
 }
