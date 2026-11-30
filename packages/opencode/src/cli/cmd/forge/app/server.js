@@ -206,8 +206,21 @@ function loadAgents() {
 let AGENTS = loadAgents();
 const saveAgents = () => fs.writeFileSync(AGENTS_FILE, JSON.stringify(AGENTS, null, 2));
 if (!fs.existsSync(AGENTS_FILE)) try { saveAgents() } catch {}
+// o `project` do agente é um apelido humano (ex: "sploit"), que nem sempre
+// bate 1:1 com o nome registrado em PROJECTS (ex: "sploit-codigo-fonte").
+// Resolve exato primeiro, depois pelo basename da pasta, depois por prefixo
+// -- sem isso o escopo de um agente válido cairia em projectPath=null e
+// bloquearia todas as ferramentas de arquivo.
+function findProject(name) {
+  const n = String(name || '').trim().toLowerCase();
+  if (!n) return null;
+  return PROJECTS.find(p => String(p.name || '').toLowerCase() === n)
+    || PROJECTS.find(p => path.basename(String(p.path || '')).toLowerCase() === n)
+    || PROJECTS.find(p => String(p.name || '').toLowerCase().startsWith(n) || n.startsWith(String(p.name || '').toLowerCase()))
+    || null;
+}
 const agentView = () => AGENTS.map(a => {
-  const p = PROJECTS.find(x => x.name === a.project);
+  const p = findProject(a.project);
   const dev = KNOWN.find(d => d.hostname === a.machine || d.dnsName === a.machine);
   return {
     ...a,
@@ -223,6 +236,40 @@ const agentFor = (name, project) => {
     || (pr && AGENTS.find(a => a.project.toLowerCase() === pr))
     || null;
 };
+// Escopo REAL de um agente: até aqui o "agente" era só um rótulo no prompt,
+// mas as ferramentas MCP continuavam liberando a malha inteira. A partir
+// daqui cada Pedido com agente roda numa pasta de sessão própria e o /mcp
+// recebe ?scope=<token> -- handleMcpRequest usa resolveAgentScope() pra
+// limitar as ferramentas de arquivo ao projeto/máquina daquele agente.
+const agentSlug = (name) => String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'agent';
+function agentScopeToken(name) {
+  const s = String(name || '');
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) >>> 0;
+  return agentSlug(s) + '-' + h.toString(36);
+}
+const AGENTS_ROOT = path.join(ROOT, '.coordinator-agents');
+const agentCoordDir = (agent) => path.join(AGENTS_ROOT, agentSlug(agent.name));
+// devolve o escopo permitido pro token, ou null (sessão sem escopo = fluxo
+// livre de sempre). Sempre deriva de AGENTS/PROJECTS, nunca confia em nada
+// que venha do cliente além do próprio token.
+function resolveAgentScope(token) {
+  const t = String(token || '').trim();
+  if (!t) return null;
+  const a = AGENTS.find(x => agentScopeToken(x.name) === t);
+  if (!a) return null;
+  const p = findProject(a.project);
+  const isLocal = String(a.machine || 'local').trim().toLowerCase() === 'local';
+  return {
+    token: t,
+    agent: a.name,
+    project: a.project,
+    projectPath: p ? p.path : null,
+    machine: isLocal ? 'local' : a.machine,
+    isLocal,
+    localNames: [getDeviceName(), selfDnsCache.value].filter(Boolean),
+  };
+}
 // mesma descoberta usada por /api/peers e por announceToPeers() -- sonda o
 // /health de cada peer do Tailscale direto por IP, sem trocar token nenhum.
 async function discoverForgePeers() {
@@ -584,7 +631,7 @@ const srv = http.createServer(async (req, res) => {
   if (u.pathname === '/mcp' && req.method === 'POST') {
     if (!ok((req.headers.authorization || '').replace('Bearer ', ''))) return send('application/json', '{"error":401}', 401);
     if (!mcpCoordinator) return send('application/json', '{"error":"MCP indisponível neste bot headless"}', 501);
-    try { return await mcpCoordinator.handleMcpRequest(req, res, { token: TOKEN, port: PORT }); }
+    try { return await mcpCoordinator.handleMcpRequest(req, res, { token: TOKEN, port: PORT, resolveScope: resolveAgentScope }); }
     catch (e) { return send('application/json', JSON.stringify({ error: String(e.message || e) }), 500); }
   }
   // bots headless não baixam a UI completa; rotas vendor só existem no PC base
@@ -1492,8 +1539,12 @@ function mergeJsonFile(filePath, mutate) {
 // coordenador) -- registrada em ensureProjectContinuity() abaixo, pra uma
 // sessão normal (opencode/claude aberta direto na pasta do projeto, sem
 // passar pelo Coordenador) já nascer com as mesmas ferramentas MCP.
-function ensureMcpConfig(dir) {
-  const url = `http://127.0.0.1:${PORT}/mcp`;
+function ensureMcpConfig(dir, scopeToken) {
+  // sessão de agente leva ?scope=<token> -- é o único jeito de o /mcp
+  // (mesmo processo, ctx fixo) saber que aquela conexão pertence a um
+  // agente e quais projeto/máquina ela pode tocar. Sem token, a URL é
+  // exatamente a de antes (Pedido livre / projeto sem agente).
+  const url = `http://127.0.0.1:${PORT}/mcp` + (scopeToken ? `?scope=${encodeURIComponent(scopeToken)}` : '');
   const headers = { Authorization: `Bearer ${TOKEN}` };
   try {
     mergeJsonFile(path.join(dir, 'opencode.json'), (data) => {
@@ -1509,6 +1560,12 @@ function ensureMcpConfig(dir) {
   } catch {}
 }
 const ensureCoordinatorMcpConfig = () => ensureMcpConfig(COORD_DIR);
+const ensureAgentMcpConfig = (agent) => ensureMcpConfig(agentCoordDir(agent), agentScopeToken(agent.name));
+// só um Pedido com t.agent EXPLÍCITO e resolvível ganha pasta/escopo próprios;
+// qualquer outro (inclusive projeto sem agente) cai no COORD_DIR global,
+// idêntico ao comportamento anterior -- zero regressão no fluxo livre.
+const taskScopedAgent = (t) => (t && t.agent ? agentFor(t.agent, null) : null);
+const taskCoordDir = (t) => { const a = taskScopedAgent(t); return a ? agentCoordDir(a) : COORD_DIR; };
 
 // Convenção de continuidade entre PCs/engines: AGENTS.md (opencode) e
 // CLAUDE.md (Claude Code) são lidos automaticamente por cada CLI ao abrir
@@ -2187,17 +2244,19 @@ async function runTask(t) {
   if (t.engine !== 'claude' && t.engine !== 'opencode' && t.engine !== 'openclaw') t.engine = getCoordinatorCli();
   saveTasks();
   try {
-    fs.mkdirSync(COORD_DIR, { recursive: true });
-    ensureCoordinatorMcpConfig();
+    const scopedAgent = taskScopedAgent(t);
+    const dir = taskCoordDir(t);
+    fs.mkdirSync(dir, { recursive: true });
+    if (scopedAgent) ensureAgentMcpConfig(scopedAgent); else ensureCoordinatorMcpConfig();
     const prompt = await operatorPrompt(t);
     const agent = (t.agent && agentFor(t.agent, null)) || agentFor(null, t.project);
     let reply, sessionId;
     if (t.engine === 'claude') {
-      ({ text: reply, sessionId } = await claudeHeadlessPrompt(COORD_DIR, prompt, null));
+      ({ text: reply, sessionId } = await claudeHeadlessPrompt(dir, prompt, null));
     } else if (t.engine === 'openclaw') {
-      ({ text: reply, sessionId } = await openclawHeadlessPrompt(COORD_DIR, prompt, agent ? agent.name : 'bit', null));
+      ({ text: reply, sessionId } = await openclawHeadlessPrompt(dir, prompt, agent ? agent.name : 'bit', null));
     } else {
-      ({ text: reply, sessionId } = await opencodeHeadlessPrompt(COORD_DIR, prompt, null));
+      ({ text: reply, sessionId } = await opencodeHeadlessPrompt(dir, prompt, null));
     }
     t.sessionId = sessionId;
     applyTaskReply(t, reply);
@@ -2222,13 +2281,17 @@ async function resumeTask(t, approved) {
     : 'Negado: não faça essa ação. Finalize respondendo em no máximo 6 linhas o que você faria e o que ficou pendente.';
   try {
     const agent = (t.agent && agentFor(t.agent, null)) || agentFor(null, t.project);
+    const scopedAgent = taskScopedAgent(t);
+    const dir = taskCoordDir(t);
+    fs.mkdirSync(dir, { recursive: true });
+    if (scopedAgent) ensureAgentMcpConfig(scopedAgent); else ensureCoordinatorMcpConfig();
     let reply;
     if (t.engine === 'claude') {
-      ({ text: reply } = await claudeHeadlessPrompt(COORD_DIR, followup, t.sessionId));
+      ({ text: reply } = await claudeHeadlessPrompt(dir, followup, t.sessionId));
     } else if (t.engine === 'openclaw') {
-      ({ text: reply } = await openclawHeadlessPrompt(COORD_DIR, followup, agent ? agent.name : 'bit', t.sessionId));
+      ({ text: reply } = await openclawHeadlessPrompt(dir, followup, agent ? agent.name : 'bit', t.sessionId));
     } else {
-      ({ text: reply } = await opencodeHeadlessPrompt(COORD_DIR, followup, t.sessionId));
+      ({ text: reply } = await opencodeHeadlessPrompt(dir, followup, t.sessionId));
     }
     applyTaskReply(t, reply);
   } catch (e) {

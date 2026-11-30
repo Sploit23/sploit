@@ -13,6 +13,52 @@
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { z } = require('zod');
+const path = require('path');
+
+// --- escopo por agente ---------------------------------------------------
+// Sem ?scope= na URL do /mcp (Pedido livre / projeto sem agente) tudo abaixo
+// é no-op: as tools seguem exatamente como sempre foram. Com escopo, o
+// server.js já resolveu o token pro projeto/máquina do agente e as
+// ferramentas de arquivo (e run_command) passam a recusar o que estiver
+// fora dele.
+function scopeTokenFromRequest(req) {
+  try { return new URL(req.url || '/', 'http://127.0.0.1').searchParams.get('scope') || ''; }
+  catch { return ''; }
+}
+
+function err(text) { return { content: [{ type: 'text', text }], isError: true }; }
+
+function targetIsLocal(scope, machine) {
+  const m = String(machine || '').trim().toLowerCase();
+  if (!m || m === 'local') return true;
+  return (scope.localNames || []).some(n => String(n).toLowerCase() === m);
+}
+
+// null = permitido; string = motivo da recusa (vira isError na tool).
+function scopeMachineError(scope, machine) {
+  if (!scope) return null;
+  const target = String(machine || '').trim();
+  if (targetIsLocal(scope, target)) {
+    return scope.isLocal ? null : `agente "${scope.agent}" está limitado à máquina ${scope.machine} -- não pode agir nesta máquina (local)`;
+  }
+  const allowed = String(scope.machine || '').toLowerCase();
+  if (allowed && target.toLowerCase() === allowed) return null;
+  return `agente "${scope.agent}" está limitado à máquina ${scope.machine} -- "${target}" está fora do escopo`;
+}
+
+function pathInScope(scope, target) {
+  if (!scope || !scope.projectPath) return false;
+  const norm = (s) => path.resolve(String(s)).toLowerCase().replace(/[\\/]+$/, '');
+  const b = norm(scope.projectPath), x = norm(target);
+  return x === b || x.startsWith(b + path.sep.toLowerCase()) || x.startsWith(b + '/') || x.startsWith(b + '\\');
+}
+
+function scopePathError(scope, target) {
+  if (!scope) return null;
+  if (!scope.projectPath) return `agente "${scope.agent}" não tem o projeto "${scope.project}" registrado nesta máquina -- acesso a arquivos bloqueado`;
+  if (!pathInScope(scope, target)) return `agente "${scope.agent}" só pode acessar arquivos dentro de ${scope.projectPath} -- "${target}" está fora do escopo`;
+  return null;
+}
 
 async function fetchJson(url, token, opts) {
   try {
@@ -149,7 +195,7 @@ async function meshDevices(ctx) {
   return (await fetchJson(`http://127.0.0.1:${ctx.port}/api/mesh`, ctx.token)) || [];
 }
 
-function createMcpServer(ctx) {
+function createMcpServer(ctx, scope) {
   const server = new McpServer({ name: 'sploit-forge', version: '1.0.0' });
 
   server.registerTool('list_projects', {
@@ -223,7 +269,17 @@ function createMcpServer(ctx) {
     inputSchema: { cmd: z.string(), machine: z.string().optional(), cwd: z.string().optional(), timeout: z.number().optional() },
   }, async ({ cmd, machine, cwd, timeout }) => {
     try {
-      const j = await postJson(`http://127.0.0.1:${ctx.port}/api/run`, ctx.token, { cmd, machine, cwd, timeout }, Math.min(timeout || 120000, 600000) + 30000);
+      const merr = scopeMachineError(scope, machine);
+      if (merr) return err(merr);
+      // com escopo, roda na pasta do projeto do agente por padrão; um cwd
+      // explícito precisa continuar dentro dela (mesma trava das tools de
+      // arquivo) -- sem escopo, cwd/machine seguem livres como sempre.
+      let runCwd = cwd;
+      if (scope && scope.projectPath) {
+        if (!runCwd) runCwd = scope.projectPath;
+        else { const perr = scopePathError(scope, runCwd); if (perr) return err(perr); }
+      }
+      const j = await postJson(`http://127.0.0.1:${ctx.port}/api/run`, ctx.token, { cmd, machine, cwd: runCwd, timeout }, Math.min(timeout || 120000, 600000) + 30000);
       const parts = [`[${j.machine || 'esta máquina'}] code ${j.code}${j.cwd ? ' · ' + j.cwd : ''}`];
       if (j.stdout) parts.push(j.stdout.trimEnd());
       if (j.stderr) parts.push('[stderr]\n' + j.stderr.trimEnd());
@@ -236,9 +292,13 @@ function createMcpServer(ctx) {
   server.registerTool('read_file', {
     description: 'Lê um arquivo de texto de qualquer máquina da rede (caminho absoluto). Recusa arquivo binário -- pra binário use run_command (rz-bin/strings).',
     inputSchema: { path: z.string(), machine: z.string().optional() },
-  }, async ({ path, machine }) => {
+  }, async ({ path: filePath, machine }) => {
     try {
-      const j = await postJson(`http://127.0.0.1:${ctx.port}/api/file`, ctx.token, { op: 'read', path, machine });
+      const merr = scopeMachineError(scope, machine);
+      if (merr) return err(merr);
+      const perr = scopePathError(scope, filePath);
+      if (perr) return err(perr);
+      const j = await postJson(`http://127.0.0.1:${ctx.port}/api/file`, ctx.token, { op: 'read', path: filePath, machine });
       return { content: [{ type: 'text', text: j.content === '' ? `(arquivo vazio: ${j.path})` : j.content }] };
     } catch (e) {
       return { content: [{ type: 'text', text: `read_file falhou: ${String(e.message || e)}` }], isError: true };
@@ -248,9 +308,13 @@ function createMcpServer(ctx) {
   server.registerTool('write_file', {
     description: 'Cria ou sobrescreve um arquivo de texto em qualquer máquina da rede (caminho absoluto; cria as pastas que faltarem). Pra mudança pequena em arquivo existente, prefira edit_file.',
     inputSchema: { path: z.string(), content: z.string(), machine: z.string().optional() },
-  }, async ({ path, content, machine }) => {
+  }, async ({ path: filePath, content, machine }) => {
     try {
-      const j = await postJson(`http://127.0.0.1:${ctx.port}/api/file`, ctx.token, { op: 'write', path, content, machine });
+      const merr = scopeMachineError(scope, machine);
+      if (merr) return err(merr);
+      const perr = scopePathError(scope, filePath);
+      if (perr) return err(perr);
+      const j = await postJson(`http://127.0.0.1:${ctx.port}/api/file`, ctx.token, { op: 'write', path: filePath, content, machine });
       return { content: [{ type: 'text', text: `ok: ${j.path} (${j.size} bytes)` }] };
     } catch (e) {
       return { content: [{ type: 'text', text: `write_file falhou: ${String(e.message || e)}` }], isError: true };
@@ -260,9 +324,13 @@ function createMcpServer(ctx) {
   server.registerTool('edit_file', {
     description: 'Troca um trecho de texto por outro num arquivo de qualquer máquina da rede. Use "all": true pra trocar todas as ocorrências. Falha se o trecho "old" não existir (assim você não grava nada por engano).',
     inputSchema: { path: z.string(), old: z.string(), new: z.string(), all: z.boolean().optional(), machine: z.string().optional() },
-  }, async ({ path, old, new: neu, all, machine }) => {
+  }, async ({ path: filePath, old, new: neu, all, machine }) => {
     try {
-      const j = await postJson(`http://127.0.0.1:${ctx.port}/api/file`, ctx.token, { op: 'edit', path, old, new: neu, all, machine });
+      const merr = scopeMachineError(scope, machine);
+      if (merr) return err(merr);
+      const perr = scopePathError(scope, filePath);
+      if (perr) return err(perr);
+      const j = await postJson(`http://127.0.0.1:${ctx.port}/api/file`, ctx.token, { op: 'edit', path: filePath, old, new: neu, all, machine });
       return { content: [{ type: 'text', text: `ok: ${j.replacements} substituição(ões) em ${j.path}` }] };
     } catch (e) {
       return { content: [{ type: 'text', text: `edit_file falhou: ${String(e.message || e)}` }], isError: true };
@@ -272,9 +340,16 @@ function createMcpServer(ctx) {
   server.registerTool('list_dir', {
     description: 'Lista o conteúdo de uma pasta em qualquer máquina da rede (caminho absoluto), com tamanho e se é pasta. Sem "path", mostra os pontos de partida daquele PC (drives/atalhos).',
     inputSchema: { path: z.string().optional(), machine: z.string().optional() },
-  }, async ({ path, machine }) => {
+  }, async ({ path: dirPath, machine }) => {
     try {
-      const qs = [machine ? 'machine=' + encodeURIComponent(machine) : '', path ? 'path=' + encodeURIComponent(path) : ''].filter(Boolean).join('&');
+      const merr = scopeMachineError(scope, machine);
+      if (merr) return err(merr);
+      // sem path, uma sessão com escopo lista a raiz do próprio projeto em
+      // vez das unidades do PC (que ficam fora do escopo).
+      const target = dirPath || (scope && scope.projectPath) || '';
+      const perr = scopePathError(scope, target);
+      if (perr) return err(perr);
+      const qs = [machine ? 'machine=' + encodeURIComponent(machine) : '', target ? 'path=' + encodeURIComponent(target) : ''].filter(Boolean).join('&');
       const j = qs
         ? await fetchJson(`http://127.0.0.1:${ctx.port}/api/browse?${qs}`, ctx.token)
         : await fetchJson(`http://127.0.0.1:${ctx.port}/api/browse`, ctx.token);
@@ -324,7 +399,20 @@ function createMcpServer(ctx) {
 // SDK -- sessionIdGenerator: undefined) -- sem estado pra gerenciar entre
 // chamadas, condizente com o resto do FORGE (tudo request/response simples).
 async function handleMcpRequest(req, res, ctx) {
-  const server = createMcpServer(ctx);
+  // ?scope= vem da URL que ensureMcpConfig gravou na pasta da sessão do
+  // agente. O token só identifica o agente; projeto/máquina permitidos são
+  // resolvidos no server.js (AGENTS/PROJECTS), nunca vindos do cliente.
+  const scopeToken = scopeTokenFromRequest(req);
+  let scope = null;
+  if (scopeToken) {
+    scope = typeof ctx.resolveScope === 'function' ? ctx.resolveScope(scopeToken) : null;
+    if (!scope) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'escopo de agente inválido ou desconhecido' }));
+      return;
+    }
+  }
+  const server = createMcpServer(ctx, scope);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   res.on('close', () => { void transport.close(); void server.close(); });
   await server.connect(transport);
