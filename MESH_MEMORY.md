@@ -22,6 +22,11 @@ malha (Sploit-Forge)").
   argumento de linha de comando (ex: JSON pro `curl -d`) — usar barra
   normal (`C:/...`) ou escrever o JSON num arquivo e mandar com
   `curl -d @arquivo.json`.
+- PowerShell `-EncodedCommand` exige base64 **com padding** (`=`). Gerar
+  base64 "sem padding" e completar com bytes NUL faz o script terminar com
+  um comando `_x0000_` e sair com código ≠0. Sem console, o progresso do
+  PowerShell vira CLIXML no stderr (`#< CLIXML`); para mensagem legível,
+  extrair os `<S S="Error">` e usar `$ProgressPreference='SilentlyContinue'`.
 
 ## Peculiaridades de hardware/PC conhecidas
 
