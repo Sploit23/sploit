@@ -236,6 +236,46 @@ const agentFor = (name, project) => {
     || (pr && AGENTS.find(a => a.project.toLowerCase() === pr))
     || null;
 };
+// Quando o Pedido chega SEM agente escolhido na UI (t.agent vazio), tenta
+// descobrir sozinho pelo TEXTO da mensagem qual agente é o responsável --
+// "manda mensagem mencionando o PC ou projeto, o agente certo responde".
+// Mesma ideia do `hit` de máquina em operatorPrompt: busca textual simples,
+// case-insensitive, por nome exato/alias. Compara contra o nome do agente, o
+// projeto (via a.project, mais o nome/basename registrado em PROJECTS) e a
+// máquina (a.machine, aceitando hostname ou dnsName via KNOWN). Casamento
+// por palavra inteira (limite não-alfanumérico, mantendo "_" como parte do
+// nome, ex: PC_marilia/kiosk_natal) pra não casar por acidente dentro de
+// outra palavra; entre vários casamentos, vence o alias MAIS LONGO. Só age
+// quando t.agent está vazio -- escolha manual na UI continua intocada.
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function inferAgentFromText(text) {
+  const hay = String(text || '').toLowerCase();
+  if (!hay.trim()) return null;
+  let best = null, bestLen = 0;
+  for (const a of AGENTS) {
+    const aliases = new Set();
+    if (a.name) aliases.add(a.name);
+    if (a.project) {
+      aliases.add(a.project);
+      const p = findProject(a.project);
+      if (p) { aliases.add(p.name); aliases.add(path.basename(String(p.path || ''))); }
+    }
+    if (a.machine && a.machine !== 'local') {
+      aliases.add(a.machine);
+      const dev = KNOWN.find(k => k.hostname === a.machine || k.dnsName === a.machine);
+      if (dev) { if (dev.hostname) aliases.add(dev.hostname); if (dev.dnsName) aliases.add(dev.dnsName); }
+    } else {
+      aliases.add(getDeviceName());
+    }
+    for (const al of aliases) {
+      const t = String(al || '').trim().toLowerCase();
+      if (t.length < 2) continue;
+      const re = new RegExp('(^|[^a-z0-9_])' + escapeRe(t) + '([^a-z0-9_]|$)');
+      if (re.test(hay) && t.length > bestLen) { best = a; bestLen = t.length; }
+    }
+  }
+  return best;
+}
 // Escopo REAL de um agente: até aqui o "agente" era só um rótulo no prompt,
 // mas as ferramentas MCP continuavam liberando a malha inteira. A partir
 // daqui cada Pedido com agente roda numa pasta de sessão própria e o /mcp
@@ -2288,6 +2328,13 @@ function notifyTask(t) {
 
 async function runTask(t) {
   t.status = 'running';
+  // Pedido sem agente escolhido na UI: tenta rotear sozinho pelo texto
+  // (ver inferAgentFromText). Só mexe quando t.agent está vazio -- se veio
+  // preenchido, o fluxo manual fica exatamente como antes.
+  if (!t.agent) {
+    const auto = inferAgentFromText(t.text);
+    if (auto) { t.agent = auto.name; t.agentInferred = true; }
+  }
   if (t.engine !== 'claude' && t.engine !== 'opencode' && t.engine !== 'openclaw') t.engine = getCoordinatorCli();
   saveTasks();
   try {
