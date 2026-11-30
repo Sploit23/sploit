@@ -1632,7 +1632,7 @@ function attach(ws) {
 // GitHub e se atualiza sozinho. Só no Windows nativo por enquanto -- é onde
 // o safe-restart (via win-service.js, Task Scheduler) já existe e é seguro;
 // o caminho WSL/systemd fica pra depois se precisar.
-const UPDATE_BASE = 'https://github.com/Sploit23/sploit/raw/refs/heads/dev/packages/opencode/src/cli/cmd/forge/app/';
+const UPDATE_BASE = 'https://raw.githubusercontent.com/Sploit23/sploit/dev/packages/opencode/src/cli/cmd/forge/app/';
 // bit.js (28/11) -- substitui o antigo app de bandeja Electron (nunca se
 // auto-atualizava sozinho) por um script Node puro: entra na mesma lista
 // de auto-update por ser só isso, um .js. Só em bot não entra -- bot não
