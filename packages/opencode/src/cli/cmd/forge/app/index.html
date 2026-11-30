@@ -790,6 +790,7 @@ function openDeviceMenu(d){
   if(d.token){
     nodes.push(mk('↻ atualizar',e=>checkUpdates(e.target,d.dnsName)));
     nodes.push(mk('ao vivo (webcam)',()=>{closeSheet();openLive(d.dnsName,d.hostname||d.dnsName)}));
+    nodes.push(mk('ouvir (microfone)',()=>{closeSheet();openAudio(d.dnsName,d.hostname||d.dnsName)}));
     nodes.push(mk('entrar → (abre o link dele, pra terminal de verdade)',()=>{closeSheet();openDevice(d)},'go'));
   }
   nodes.push(mk('cancelar',closeSheet));
@@ -819,7 +820,46 @@ $enc=[Windows.Media.MediaProperties.ImageEncodingProperties,Windows.Media.MediaP
 $collision=[Windows.Storage.CreationCollisionOption,Windows.Storage,ContentType=WindowsRuntime]::GenerateUniqueName
 $delay=[int](1000/$Fps)
 while($true){try{$name="live_frame_$(Get-Date -Format yyyyMMdd_HHmmss_fff).jpg";$file=AwaitFile $folder.CreateFileAsync($name,$collision);AwaitAction $mc.CapturePhotoToStorageFileAsync($enc,$file);Copy-Item -LiteralPath $file.Path -Destination $OutFile -Force;Remove-Item -LiteralPath $file.Path -Force -ErrorAction SilentlyContinue}catch{};Start-Sleep -Milliseconds $delay}`;
+const AUDIO_LIST=`$ProgressPreference='SilentlyContinue'
+[Reflection.Assembly]::LoadFrom("C:/Windows/Microsoft.NET/Framework64/v4.0.30319/System.Runtime.WindowsRuntime.dll") | Out-Null
+function AwaitOp($op,[type]$t){$m=[WindowsRuntimeSystemExtensions].GetMethods()|Where-Object{$_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1}|Select-Object -First 1;return $m.MakeGenericMethod($t).Invoke($null,@($op)).GetAwaiter().GetResult()}
+$kind=[Windows.Devices.Enumeration.DeviceClass,Windows.Devices.Enumeration,ContentType=WindowsRuntime]::AudioCapture
+$op=[Windows.Devices.Enumeration.DeviceInformation,Windows.Devices.Enumeration,ContentType=WindowsRuntime]::FindAllAsync($kind)
+$devs=AwaitOp $op ([Windows.Devices.Enumeration.DeviceInformationCollection,Windows.Devices.Enumeration,ContentType=WindowsRuntime])
+foreach($d in $devs){Write-Output ('{0}|{1}|{2}' -f $d.Id,$d.Name,$d.IsEnabled)}`;
+const AUDIO_WORKER=`param([string]$DeviceId='',[int]$SegMs=1500)
+$ProgressPreference='SilentlyContinue'
+[Reflection.Assembly]::LoadFrom("C:/Windows/Microsoft.NET/Framework64/v4.0.30319/System.Runtime.WindowsRuntime.dll") | Out-Null
+function AwaitAction($op){$m=[WindowsRuntimeSystemExtensions].GetMethods()|Where-Object{$_.Name -eq 'AsTask' -and -not $_.IsGenericMethod -and $_.GetParameters().Count -eq 1}|Select-Object -First 1;$m.Invoke($null,@($op)).GetAwaiter().GetResult()|Out-Null}
+function AwaitGeneric($op,[type]$t){$m=[WindowsRuntimeSystemExtensions].GetMethods()|Where-Object{$_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1}|Select-Object -First 1;return $m.MakeGenericMethod($t).Invoke($null,@($op)).GetAwaiter().GetResult()}
+$OutDir=Join-Path $env:TEMP 'sploit_audio'
+New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+Get-ChildItem -LiteralPath $OutDir -Filter 'seg_*.m4a' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path $OutDir 'ready.txt') -Force -ErrorAction SilentlyContinue
+$mc=[Windows.Media.Capture.MediaCapture,Windows.Media.Capture,ContentType=WindowsRuntime]::new()
+$s=[Windows.Media.Capture.MediaCaptureInitializationSettings,Windows.Media.Capture,ContentType=WindowsRuntime]::new()
+$s.StreamingCaptureMode=[Windows.Media.Capture.StreamingCaptureMode,Windows.Media.Capture,ContentType=WindowsRuntime]::Audio
+if($DeviceId){$s.AudioDeviceId=$DeviceId}
+AwaitAction $mc.InitializeAsync($s)
+$folder=AwaitGeneric ([Windows.Storage.StorageFolder,Windows.Storage,ContentType=WindowsRuntime]::GetFolderFromPathAsync($OutDir)) ([Windows.Storage.StorageFolder,Windows.Storage,ContentType=WindowsRuntime])
+$prof=[Windows.Media.MediaProperties.MediaEncodingProfile,Windows.Media.MediaProperties,ContentType=WindowsRuntime]::CreateM4a([Windows.Media.MediaProperties.AudioEncodingQuality,Windows.Media.MediaProperties,ContentType=WindowsRuntime]::Medium)
+$n=0
+while($true){
+  $n++
+  try{
+    $file=AwaitGeneric ($folder.CreateFileAsync("seg_$n.m4a",[Windows.Storage.CreationCollisionOption,Windows.Storage,ContentType=WindowsRuntime]::ReplaceExisting)) ([Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime])
+    $rec=$mc.StartRecordToStorageFileAsync($prof,$file)
+    Start-Sleep -Milliseconds $SegMs
+    AwaitAction $mc.StopRecordAsync()
+    try{AwaitAction $rec}catch{}
+    $tmp=Join-Path $OutDir 'ready.tmp'
+    [IO.File]::WriteAllText($tmp,[string]$n)
+    Move-Item -LiteralPath $tmp -Destination (Join-Path $OutDir 'ready.txt') -Force
+    Get-ChildItem -LiteralPath $OutDir -Filter 'seg_*.m4a' | ForEach-Object { if($_.BaseName -match '^seg_(\d+)$'){ if([int]$Matches[1] -le ($n-6)){ Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue } } }
+  }catch{ Start-Sleep -Milliseconds 300 }
+}`;
 let LIVE=null;
+let AUDIO=null;
 const runPS=(script,machine,timeout)=>{
   const body={cmd:'powershell -NoProfile -NonInteractive -EncodedCommand '+encPS(script),timeout:timeout||20000};
   if(machine&&machine!=='local')body.machine=machine;
@@ -843,7 +883,7 @@ function stopLive(){
   if(cur.btnStart)cur.btnStart.disabled=false;
   if(cur.btnStop)cur.btnStop.disabled=true;
 }
-const onSheetClose=()=>{stopLive();$('#sheet').classList.remove('on')};
+const onSheetClose=()=>{stopLive();stopAudio();$('#sheet').classList.remove('on')};
 async function openLive(machine,label){
   stopLive();
   const title=h('b',0,'ao vivo — '+(label||machine||'este PC'));
@@ -889,6 +929,103 @@ async function startLive(machine,sel,img,status,btnStart,btnStop){
       }catch{}
     };
     await poll();LIVE.timer=setInterval(poll,700);
+  }catch(e){status.textContent='falha: '+e.message;btnStart.disabled=false}
+}
+function stopAudio(){
+  if(!AUDIO)return;
+  const cur=AUDIO;AUDIO=null;
+  clearInterval(cur.timer);
+  try{cur.audio.pause()}catch{}
+  (cur.urls||[]).forEach(u=>{try{URL.revokeObjectURL(u)}catch{}});
+  const kill='Stop-Process -Id '+cur.pid+' -Force -ErrorAction SilentlyContinue;Start-Sleep -Milliseconds 250;Remove-Item -LiteralPath '+JSON.stringify(cur.dir)+' -Recurse -Force -ErrorAction SilentlyContinue';
+  runPS(kill,cur.machine,10000).catch(()=>{});
+  if(cur.status)cur.status.textContent='áudio encerrado';
+  if(cur.btnStart)cur.btnStart.disabled=false;
+  if(cur.btnStop)cur.btnStop.disabled=true;
+}
+async function openAudio(machine,label){
+  stopAudio();
+  const title=h('b',0,'ouvir — '+(label||machine||'este PC'));
+  const status=h('div','mu','consultando microfones…');
+  const sel=document.createElement('select');sel.style.cssText='width:100%;margin:10px 0;padding:9px;background:#0b1020;color:#dbe7ff;border:1px solid #22304a;border-radius:8px';
+  const audio=document.createElement('audio');audio.controls=true;audio.autoplay=true;audio.preload='auto';audio.style.cssText='width:100%;margin-bottom:10px;display:none';
+  const btnStart=mk('começar a ouvir',()=>startAudio(machine,sel,audio,status,btnStart,btnStop),'go');
+  const btnStop=mk('parar',stopAudio);btnStop.disabled=true;
+  sheet(title,status,sel,audio,btnStart,btnStop,mk('fechar',onSheetClose));
+  try{
+    const r=await runPS(AUDIO_LIST,machine,25000);
+    const found=r.stdout.split(/\r?\n/).map(x=>x.trim()).filter(Boolean).map(x=>x.split('|')).filter(x=>x.length>=2&&x[2]!=='False');
+    const opt=h('option',0,'microfone padrão');opt.value='';sel.append(opt);
+    found.forEach(x=>{const o=h('option',0,x[1]+' ('+x[0].slice(0,30)+'…)');o.value=x[0];sel.append(o)});
+    sel.style.display=found.length?'':'none';
+    status.textContent=found.length?found.length+' microfone(s) encontrado(s) — escolha e comece':'nenhum microfone listado — tentando o padrão';
+  }catch(e){status.textContent='erro ao listar: '+e.message;btnStart.disabled=true}
+}
+async function startAudio(machine,sel,audio,status,btnStart,btnStop){
+  stopAudio();btnStart.disabled=true;status.textContent='iniciando…';
+  const devId=sel.value||'';
+  const launcher=`$ProgressPreference='SilentlyContinue'
+$devEnc='${encPS(devId)}'
+$inner='${encPS(AUDIO_WORKER)}'
+$script=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($inner))
+$dir=Join-Path $env:TEMP 'sploit_audio'
+New-Item -ItemType Directory -Path $dir -Force|Out-Null
+Get-ChildItem -LiteralPath $dir -Filter 'seg_*.m4a' -ErrorAction SilentlyContinue|Remove-Item -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path $dir 'ready.txt') -Force -ErrorAction SilentlyContinue
+$file=Join-Path $dir 'capture.ps1'
+[IO.File]::WriteAllText($file,$script)
+$pargs=@('-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',$file)
+if($devEnc){$pargs+=@('-DeviceId',[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($devEnc)))}
+$p=Start-Process powershell -ArgumentList $pargs -PassThru
+Write-Output $dir
+Write-Output $p.Id`;
+  try{
+    const r=await runPS(launcher,machine,20000);
+    const lines=r.stdout.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+    const dir=lines[0],pid=Number(lines[1]);
+    if(!dir||!pid)throw new Error('resposta inesperada: '+r.stdout.slice(0,200));
+    const token=Symbol();
+    const st={machine,dir,pid,urls:[],queue:[],last:0,fetched:{},playing:false,curUrl:'',timer:null,status,btnStart,btnStop,audio,token};
+    AUDIO=st;
+    btnStart.disabled=false;btnStop.disabled=false;audio.style.display='';status.textContent='ouvindo — conectando…';
+    const dl=async p=>{
+      const q=new URLSearchParams();q.set('path',p);q.set('t',String(Date.now()));
+      if(machine&&machine!=='local')q.set('machine',machine);
+      return fetch('/api/download?'+q,{headers:{Authorization:'Bearer '+TOKEN},cache:'no-store'});
+    };
+    const playNext=()=>{
+      if(AUDIO!==st)return;
+      if(!st.queue.length){st.playing=false;return}
+      const it=st.queue.shift();
+      st.curUrl=it.url;st.playing=true;audio.src=it.url;
+      audio.play().catch(()=>{if(AUDIO===st)status.textContent='toque no play pra ouvir';});
+    };
+    audio.onended=()=>{if(AUDIO===st){if(st.curUrl){try{URL.revokeObjectURL(st.curUrl)}catch{}}playNext();}};
+    const poll=async()=>{
+      if(AUDIO!==st)return;
+      try{
+        const r=await dl(dir+'/ready.txt');
+        if(!r.ok)return;
+        const n=parseInt((await r.text()).trim());
+        if(!n||n<=st.last)return;
+        for(let k=Math.max(st.last+1,n-4);k<=n;k++){
+          if(st.fetched[k])continue;st.fetched[k]=1;
+          try{
+            const sr=await dl(dir+'/seg_'+k+'.m4a');
+            if(!sr.ok)continue;
+            const buf=await sr.arrayBuffer();
+            const url=URL.createObjectURL(new Blob([buf],{type:'audio/mp4'}));
+            if(AUDIO!==st){URL.revokeObjectURL(url);return}
+            st.urls.push(url);st.queue.push({n:k,url});
+            if(st.queue.length>16){const old=st.queue.shift();try{URL.revokeObjectURL(old.url)}catch{}}
+          }catch{}
+        }
+        st.last=n;
+        status.textContent='ouvindo — '+new Date().toLocaleTimeString('pt-BR');
+        if(!st.playing)playNext();
+      }catch{}
+    };
+    await poll();if(AUDIO===st)st.timer=setInterval(poll,500);
   }catch(e){status.textContent='falha: '+e.message;btnStart.disabled=false}
 }
 // tocar troca qual PC está mostrado no topo (sem navegar); segurar abre o
@@ -1206,7 +1343,7 @@ $('#pcbhub').onclick=()=>window.open('/hub#t='+encodeURIComponent(TOKEN),'_blank
 
 /* ---------- gerenciar projetos ---------- */
 const mk=(t,fn,k)=>{const b=h('button',k||'',t);b.onclick=fn;return b};
-const closeSheet=()=>{if(typeof LIVE!=='undefined'&&LIVE)stopLive();$('#sheet').classList.remove('on')};
+const closeSheet=()=>{if(typeof LIVE!=='undefined'&&LIVE)stopLive();if(typeof AUDIO!=='undefined'&&AUDIO)stopAudio();$('#sheet').classList.remove('on')};
 function sheet(...nodes){$('#sheet>div').replaceChildren(...nodes);$('#sheet').classList.add('on')}
 async function call(m,p,b){
   if(DEMO){const x=p.match(/projects\/([\w-]+)\?mode=(\w+)/);
@@ -1305,6 +1442,7 @@ function openSelfMenu(){
     mk('✎ renomear',()=>{closeSheet();renameSelf()}),
     mk('↻ atualizar',e=>checkUpdates(e.target)),
     mk('ao vivo (webcam)',()=>{closeSheet();openLive('local',SELF_NAME||'este PC')}),
+    mk('ouvir (microfone)',()=>{closeSheet();openAudio('local',SELF_NAME||'este PC')}),
     mk('cancelar',closeSheet)
   );
 }
