@@ -61,13 +61,14 @@ const BIT_FACE = [
   C.purple + '  ╰─────────╯' + C.reset,
 ];
 
-let devices = [], tasks = [], lastErr = '', paused = false;
+let devices = [], tasks = [], agents = [], lastErr = '', paused = false;
 
 async function refresh() {
   if (paused) return;
   try { devices = await api('/api/mesh'); lastErr = ''; }
   catch (e) { lastErr = String(e.message || e).slice(0, 120); }
   try { tasks = await api('/api/tasks'); } catch {}
+  try { agents = await api('/api/agents'); } catch {}
   render();
 }
 
@@ -98,7 +99,17 @@ function render() {
   };
   if (pilots.length) { console.log('  ' + C.dim + 'PILOTOS' + C.reset); pilots.forEach(d => console.log(line(d))); console.log(''); }
   if (bots.length) { console.log('  ' + C.dim + 'BOTS' + C.reset); bots.forEach(d => console.log(line(d))); console.log(''); }
-  console.log('  ' + C.pink + '[p]' + C.reset + ' parear   ' + C.pink + '[n]' + C.reset + ' novo projeto   ' + C.pink + '[r]' + C.reset + ' atualizar   ' + C.pink + '[q]' + C.reset + ' sair');
+  if (agents.length) {
+    console.log('  ' + C.dim + 'AGENTES' + C.reset);
+    agents.forEach(a => {
+      const dot = a.online === false ? C.gray + '○' : C.ok + '●';
+      const running = tasks.find(t => (t.status === 'running' || t.status === 'queued') && (t.agent === a.name || t.project === a.project));
+      const act = running ? C.pink + '  ' + (running.text || '').slice(0, 50) + C.reset : C.dim + '  ocioso' + C.reset;
+      console.log('  ' + dot + C.reset + (a.name || '?').padEnd(14) + C.purple + '→ ' + (a.project || '?').padEnd(14) + C.reset + C.dim + (a.machine || '') + C.reset + act);
+    });
+    console.log('');
+  }
+  console.log('  ' + C.pink + '[p]' + C.reset + ' parear   ' + C.pink + '[n]' + C.reset + ' projeto   ' + C.pink + '[g]' + C.reset + ' agente   ' + C.pink + '[r]' + C.reset + ' atualizar   ' + C.pink + '[q]' + C.reset + ' sair');
 }
 
 // --- QR no próprio terminal -- reaproveita o mesmo gerador que o PWA usa
@@ -178,6 +189,20 @@ async function doNewProject() {
   });
 }
 
+async function doNewAgent() {
+  await withPrompt(async rl => {
+    const name = await new Promise(r => rl.question('nome do agente: ', r));
+    if (!name || !name.trim()) return;
+    const project = await new Promise(r => rl.question('projeto responsável: ', r));
+    if (!project || !project.trim()) return;
+    const role = await new Promise(r => rl.question('função (opcional): ', r));
+    console.log(C.dim + 'criando...' + C.reset);
+    await api('/api/agents', { method: 'POST', body: JSON.stringify({ name: name.trim(), project: project.trim(), role: (role || '').trim() }) });
+    console.log(C.ok + 'criado.' + C.reset);
+    await new Promise(r => setTimeout(r, 1000));
+  });
+}
+
 async function doApprove(approved) {
   const waiting = tasks.find(t => t.status === 'waiting_approval');
   if (!waiting) return;
@@ -239,6 +264,7 @@ function main() {
     if (str === 'r') return void refresh();
     if (str === 'p') return void doPair();
     if (str === 'n') return void doNewProject();
+    if (str === 'g') return void doNewAgent();
     if (str === 'a') return void doApprove(true);
     if (str === 'd') return void doApprove(false);
   });

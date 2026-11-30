@@ -309,6 +309,7 @@ body.with-nav #nav{display:flex}
   <div class="quick">
     <button id="quickorders">» Pedidos</button>
     <button id="quickbots">Bots</button>
+    <button id="quicklive" title="ver a webcam do PC selecionado sem abrir nada nele">Ao vivo</button>
     <button id="quickupdate">↻ Atualizar PCs</button>
   </div>
   <div class="central-body" id="centralbody">
@@ -377,7 +378,8 @@ body.with-nav #nav{display:flex}
          (ver renderOrdChips), pra não precisar lembrar/digitar certinho. -->
     <div class="route" id="ordchips"></div>
     <div class="inrow">
-      <button id="ordengine" class="tag" title="qual IA executa este pedido">opencode</button>
+      <button id="ordagent" class="tag" title="agente responsável pelo pedido">auto</button>
+      <button id="ordengine" class="tag" title="qual IA executa este pedido">openclaw</button>
       <input id="ordinput" placeholder="ex: entra no pc_eventos e vê o erro da impressora">
       <button id="ordsend" class="go">➤</button>
     </div>
@@ -444,7 +446,7 @@ body.with-nav #nav{display:flex}
   </div>
 </div>
 
-<div id="sheet" onclick="if(event.target===this)this.classList.remove('on')"><div></div></div>
+<div id="sheet" onclick="if(event.target===this)onSheetClose()"><div></div></div>
 <div id="dropdock"></div>
 <script src="/vendor/xterm.min.js"></script>
 <script src="/vendor/xterm-addon-fit.min.js"></script>
@@ -702,6 +704,11 @@ $('#centralbrand').onclick=openCentralMenu;
 $('#centralorders').onclick=$('#centralcont').onclick=()=>show('orders');
 $('#quickorders').onclick=()=>show('orders');
 $('#quickbots').onclick=()=>show('bots');
+$('#quicklive').onclick=()=>{
+  const d=(KNOWN_DEVICES||[]).find(x=>x.dnsName===devMachine);
+  const m=devMachine==='local'?'local':((d&&d.dnsName)||devMachine);
+  openLive(m,devMachine==='local'?(SELF_NAME||'este PC'):((d&&d.hostname)||devMachine));
+};
 $('#quickupdate').onclick=async e=>{
   const b=e.currentTarget;b.disabled=true;b.textContent='atualizando…';
   try{
@@ -782,10 +789,101 @@ function openDeviceMenu(d){
   const nodes=[h('b',0,d.hostname||d.dnsName),mk('✎ renomear',()=>{closeSheet();renameDevice(d)})];
   if(d.token){
     nodes.push(mk('↻ atualizar',e=>checkUpdates(e.target,d.dnsName)));
+    nodes.push(mk('ao vivo (webcam)',()=>{closeSheet();openLive(d.dnsName,d.hostname||d.dnsName)}));
     nodes.push(mk('entrar → (abre o link dele, pra terminal de verdade)',()=>{closeSheet();openDevice(d)},'go'));
   }
   nodes.push(mk('cancelar',closeSheet));
   sheet(...nodes);
+}
+const encPS=s=>{
+  const bytes=new Uint8Array(s.length*2);
+  for(let i=0;i<s.length;i++){bytes[2*i]=s.charCodeAt(i)&255;bytes[2*i+1]=s.charCodeAt(i)>>8}
+  let out='';for(let i=0;i<bytes.length;i+=3){const n=(bytes[i]<<16)|((bytes[i+1]||0)<<8)|(bytes[i+2]||0);out+='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'[(n>>18)&63]+'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'[(n>>12)&63]+'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'[(n>>6)&63]+'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'[n&63]}
+  return out;
+};
+const LIVE_LIST=`[Reflection.Assembly]::LoadFrom("C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\System.Runtime.WindowsRuntime.dll") | Out-Null
+function AwaitOp($op,[type]$t){$m=[WindowsRuntimeSystemExtensions].GetMethods()|Where-Object{$_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1}|Select-Object -First 1;return $m.MakeGenericMethod($t).Invoke($null,@($op)).GetAwaiter().GetResult()}
+$kind=[Windows.Devices.Enumeration.DeviceClass,Windows.Devices.Enumeration,ContentType=WindowsRuntime]::VideoCapture
+$op=[Windows.Devices.Enumeration.DeviceInformation,Windows.Devices.Enumeration,ContentType=WindowsRuntime]::FindAllAsync($kind)
+$devs=AwaitOp $op ([Windows.Devices.Enumeration.DeviceInformationCollection,Windows.Devices.Enumeration,ContentType=WindowsRuntime])
+foreach($d in $devs){Write-Output ('{0}|{1}|{2}' -f $d.Id,$d.Name,$d.IsEnabled)}`;
+const LIVE_WORKER=`param([string]$CameraId='',[int]$Fps=2,[string]$OutFile='')
+[Reflection.Assembly]::LoadFrom("C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\System.Runtime.WindowsRuntime.dll") | Out-Null
+function AwaitAction($op){$m=[WindowsRuntimeSystemExtensions].GetMethods()|Where-Object{$_.Name -eq 'AsTask' -and -not $_.IsGenericMethod -and $_.GetParameters().Count -eq 1}|Select-Object -First 1;$m.Invoke($null,@($op)).GetAwaiter().GetResult()|Out-Null}
+function AwaitFile($op){$m=[WindowsRuntimeSystemExtensions].GetMethods()|Where-Object{$_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1}|Select-Object -First 1;$g=$m.MakeGenericMethod([Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]);return $g.Invoke($null,@($op)).GetAwaiter().GetResult()}
+$mc=[Windows.Media.Capture.MediaCapture,Windows.Media.Capture,ContentType=WindowsRuntime]::new()
+if($CameraId){$s=[Windows.Media.Capture.MediaCaptureInitializationSettings,Windows.Media.Capture,ContentType=WindowsRuntime]::new();$s.VideoDeviceId=$CameraId;$s.StreamingCaptureMode=[Windows.Media.Capture.StreamingCaptureMode,Windows.Media.Capture,ContentType=WindowsRuntime]::Video;AwaitAction $mc.InitializeAsync($s)}else{AwaitAction $mc.InitializeAsync()}
+$folder=[Windows.Storage.KnownFolders,Windows.Storage,ContentType=WindowsRuntime]::PicturesLibrary
+$enc=[Windows.Media.MediaProperties.ImageEncodingProperties,Windows.Media.MediaProperties,ContentType=WindowsRuntime]::CreateJpeg()
+$collision=[Windows.Storage.CreationCollisionOption,Windows.Storage,ContentType=WindowsRuntime]::GenerateUniqueName
+$delay=[int](1000/$Fps)
+while($true){try{$name="live_frame_$(Get-Date -Format yyyyMMdd_HHmmss_fff).jpg";$file=AwaitFile $folder.CreateFileAsync($name,$collision);AwaitAction $mc.CapturePhotoToStorageFileAsync($enc,$file);Copy-Item -LiteralPath $file.Path -Destination $OutFile -Force;Remove-Item -LiteralPath $file.Path -Force -ErrorAction SilentlyContinue}catch{};Start-Sleep -Milliseconds $delay}`;
+let LIVE=null;
+const runPS=(script,machine,timeout)=>{
+  const body={cmd:'powershell -NoProfile -NonInteractive -EncodedCommand '+encPS(script),timeout:timeout||20000};
+  if(machine&&machine!=='local')body.machine=machine;
+  return call('POST','/api/run',body).then(r=>{
+    if(r.code)throw new Error((r.stderr||r.stdout||'falha no PowerShell').trim().slice(0,300));
+    return r;
+  });
+};
+function stopLive(){
+  if(!LIVE)return;
+  const cur=LIVE;LIVE=null;clearInterval(cur.timer);
+  if(cur.url)URL.revokeObjectURL(cur.url);
+  const kill='Stop-Process -Id '+cur.pid+' -Force -ErrorAction SilentlyContinue;Remove-Item -LiteralPath '+JSON.stringify(cur.path)+' -Force -ErrorAction SilentlyContinue';
+  runPS(kill,cur.machine,10000).catch(()=>{});
+  if(cur.status)cur.status.textContent='transmissão encerrada';
+  if(cur.btnStart)cur.btnStart.disabled=false;
+  if(cur.btnStop)cur.btnStop.disabled=true;
+}
+const onSheetClose=()=>{stopLive();$('#sheet').classList.remove('on')};
+async function openLive(machine,label){
+  stopLive();
+  const title=h('b',0,'ao vivo — '+(label||machine||'este PC'));
+  const status=h('div','mu','consultando câmeras…');
+  const sel=document.createElement('select');sel.style.cssText='width:100%;margin:10px 0;padding:9px;background:#0b1020;color:#dbe7ff;border:1px solid #22304a;border-radius:8px';
+  const img=document.createElement('img');img.alt='';img.style.cssText='width:100%;aspect-ratio:4/3;object-fit:contain;background:#000;border:1px solid #22304a;border-radius:10px;margin-bottom:10px';
+  const btnStart=mk('iniciar transmissão',()=>startLive(machine,sel,img,status,btnStart,btnStop),'go');
+  const btnStop=mk('parar',stopLive);btnStop.disabled=true;
+  sheet(title,status,sel,img,btnStart,btnStop,mk('fechar',onSheetClose));
+  try{
+    const r=await runPS(LIVE_LIST,machine,25000);
+    const found=r.stdout.split(/\r?\n/).map(x=>x.trim()).filter(Boolean).map(x=>x.split('|')).filter(x=>x.length>=2&&x[2]!=='False');
+    const opt=h('option',0,'câmera padrão');opt.value='';sel.append(opt);
+    found.forEach(x=>{const o=h('option',0,x[1]+' ('+x[0].slice(0,34)+'…)');o.value=x[0];sel.append(o)});
+    sel.style.display=found.length?'':'none';
+    status.textContent=found.length?found.length+' câmera(s) encontrada(s) — escolha e inicie':'nenhuma câmera listada — tentando a padrão';
+  }catch(e){status.textContent='erro ao listar: '+e.message;btnStart.disabled=true}
+}
+async function startLive(machine,sel,img,status,btnStart,btnStop){
+  stopLive();btnStart.disabled=true;status.textContent='iniciando…';
+  const camera=sel.value||'';
+  const launcher="$camEnc='"+encPS(camera)+"'\n$inner='"+encPS(LIVE_WORKER)+"'\n$script=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($inner))\n$dir=Join-Path $env:TEMP 'sploit_live'\nNew-Item -ItemType Directory -Path $dir -Force|Out-Null\n$file=Join-Path $dir 'capture.ps1'\n[IO.File]::WriteAllText($file,$script)\n$out=Join-Path $dir 'frame.jpg'\nRemove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue\n$pargs=@('-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',$file,'-OutFile',$out)\nif($camEnc){$pargs+=@('-CameraId',[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($camEnc)))}\n$p=Start-Process powershell -ArgumentList $pargs -PassThru\nWrite-Output $out\nWrite-Output $p.Id";
+  try{
+    const r=await runPS(launcher,machine,20000);
+    const lines=r.stdout.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+    const path=lines[0],pid=Number(lines[1]);
+    if(!path||!pid)throw new Error('resposta inesperada: '+r.stdout.slice(0,200));
+    const token=Symbol();
+    LIVE={machine,path,pid,url:'',timer:null,status,btnStart,btnStop,token};
+    btnStart.disabled=false;btnStop.disabled=false;status.textContent='ao vivo — conectando…';
+    const poll=async()=>{
+      if(!LIVE||LIVE.token!==token)return;
+      const q=new URLSearchParams();q.set('path',path);q.set('t',String(Date.now()));
+      if(machine&&machine!=='local')q.set('machine',machine);
+      try{
+        const resp=await fetch('/api/download?'+q,{headers:{Authorization:'Bearer '+TOKEN},cache:'no-store'});
+        if(!resp.ok)return;
+        const blob=await resp.blob();
+        if(!LIVE||LIVE.token!==token)return;
+        const url=URL.createObjectURL(blob);
+        if(LIVE.url)URL.revokeObjectURL(LIVE.url);
+        LIVE.url=url;img.src=url;status.textContent='ao vivo — '+new Date().toLocaleTimeString('pt-BR');
+      }catch{}
+    };
+    await poll();LIVE.timer=setInterval(poll,700);
+  }catch(e){status.textContent='falha: '+e.message;btnStart.disabled=false}
 }
 // tocar troca qual PC está mostrado no topo (sem navegar); segurar abre o
 // menu (renomear/atualizar/entrar -- entrar só quando realmente precisar
@@ -877,7 +975,7 @@ async function refreshOrders(){
   if(!list.length)feed.append(h('div','mu','nenhum pedido ainda — escreva abaixo ou toque num chip/atalho. O piloto executa e te avisa quando terminar.'));
   list.slice().reverse().forEach(t=>{
     const me=h('div','bubble me');
-    me.append(h('span','bubbletag',new Date(t.at).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})+' · pedido'+(t.engine?' · '+t.engine:'')));
+    me.append(h('span','bubbletag',new Date(t.at).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})+' · pedido'+(t.agent?' · '+t.agent:'')+(t.engine?' · '+t.engine:'')));
     me.append(document.createTextNode(t.text));
     feed.append(me);
     const ai=h('div','bubble ai'+(t.status==='error'?' err':''));
@@ -899,10 +997,7 @@ async function refreshOrders(){
   });
   if(near)feed.scrollTop=feed.scrollHeight;
 }
-// chips inserem nome exato de máquina/projeto conhecido no texto do
-// pedido -- nenhum pedido real se repete igual, então frase pronta não
-// ajuda (ver nota no HTML). Reaproveita os mesmos caches que Projetos/
-// Central já mantêm quentes (PRJ_ALL, KNOWN_DEVICES), sem fetch novo.
+let ORD_AGENTS=[];
 function renderOrdChips(){
   const box=$('#ordchips');if(!box)return;
   const items=[],seen=new Set();
@@ -914,17 +1009,24 @@ function renderOrdChips(){
   if(!items.length){box.append(h('span','mu','sem dispositivos/projetos ainda'));return}
   items.slice(0,10).forEach(it=>{
     const b=h('button','routebtn',it.label);
-    b.onclick=()=>{const inp=$('#ordinput');inp.value=(inp.value?inp.value.trim()+' ':'')+it.ins+' ';inp.focus()};
+    b.onclick=()=>{
+      if(it.agent){ordAgent=it.agent;localStorage.forge_ord_agent=ordAgent;paintOrdAgent();return}
+      const inp=$('#ordinput');inp.value=(inp.value?inp.value.trim()+' ':'')+it.ins+' ';inp.focus();
+    };
     box.append(b);
   });
 }
-const ORD_ENGINES=['opencode','claude'];
-let ordEngine=localStorage.forge_ord_engine||'opencode';
+const ORD_ENGINES=['openclaw','opencode','claude'];
+let ordEngine=localStorage.forge_ord_engine||'openclaw';
+let ordAgent=localStorage.forge_ord_agent||'auto';
 function paintOrdEngine(){const b=$('#ordengine');if(b)b.textContent=ordEngine;const s=$('#setengine');if(s)s.textContent='Motor: '+ordEngine}
+function paintOrdAgent(){const b=$('#ordagent');if(b)b.textContent=ordAgent}
 function toggleEngine(){ordEngine=ORD_ENGINES[(ORD_ENGINES.indexOf(ordEngine)+1)%ORD_ENGINES.length];localStorage.forge_ord_engine=ordEngine;paintOrdEngine()}
+function toggleAgent(){const opts=['auto',...(ORD_AGENTS||[]).map(a=>a.name).filter(Boolean)];ordAgent=opts[(opts.indexOf(ordAgent)+1)%opts.length];localStorage.forge_ord_agent=ordAgent;paintOrdAgent()}
 $('#ordengine').onclick=toggleEngine;
+$('#ordagent').onclick=toggleAgent;
 $('#setengine').onclick=toggleEngine;
-paintOrdEngine();
+paintOrdEngine();paintOrdAgent();
 const paintFarol=()=>{
   document.body.classList.toggle('farol',localStorage.forge_farol==='1');
   const b=$('#setfarol');if(b)b.textContent='Visual: '+(document.body.classList.contains('farol')?'nativo':'terminal');
@@ -935,7 +1037,7 @@ function sendOrder(text){
   const v=String(text!==undefined?text:($('#ordinput')||{}).value||'').trim();
   if(!v)return;
   if(text===undefined&&$('#ordinput'))$('#ordinput').value='';
-  call('POST','/api/task',{text:v,engine:ordEngine,machine:devMachine==='local'?(SELF_NAME||''):devMachine,project:localStorage.forge_project||'sploit'}).then(()=>refreshOrders()).catch(e=>alert(e.message||e));
+  call('POST','/api/task',{text:v,engine:ordEngine,agent:ordAgent==='auto'?'':ordAgent,machine:devMachine==='local'?(SELF_NAME||''):devMachine,project:localStorage.forge_project||'sploit'}).then(()=>refreshOrders()).catch(e=>alert(e.message||e));
 }
 $('#ordsend').onclick=()=>sendOrder();
 $('#ordinput').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();sendOrder()}});
@@ -1076,6 +1178,7 @@ async function init(){
 }
 function start(ps){
   show('home');boot();PRJ_ALL=ps;renderPrjDevices();renderList(applyPrjFilter(ps));renderCentralProjects();document.body.classList.add('stats-loading');stats();refreshDevices();
+  api('/api/agents').then(a=>{ORD_AGENTS=a;renderOrdChips();paintOrdAgent()}).catch(()=>{});
   clearInterval(timer);timer=setInterval(()=>{stats();refreshDevices()},5000);
   clearInterval(thinkTimer);pollThink();thinkTimer=setInterval(pollThink,2000);
   clearInterval(ordTimer);refreshOrders();ordTimer=setInterval(()=>{if(document.getElementById('orders').classList.contains('on'))refreshOrders()},4000);
@@ -1097,7 +1200,7 @@ $('#pcbhub').onclick=()=>window.open('/hub#t='+encodeURIComponent(TOKEN),'_blank
 
 /* ---------- gerenciar projetos ---------- */
 const mk=(t,fn,k)=>{const b=h('button',k||'',t);b.onclick=fn;return b};
-const closeSheet=()=>$('#sheet').classList.remove('on');
+const closeSheet=()=>{if(typeof LIVE!=='undefined'&&LIVE)stopLive();$('#sheet').classList.remove('on')};
 function sheet(...nodes){$('#sheet>div').replaceChildren(...nodes);$('#sheet').classList.add('on')}
 async function call(m,p,b){
   if(DEMO){const x=p.match(/projects\/([\w-]+)\?mode=(\w+)/);
@@ -1195,6 +1298,7 @@ function openSelfMenu(){
     h('b',0,SELF_NAME||'este PC'),
     mk('✎ renomear',()=>{closeSheet();renameSelf()}),
     mk('↻ atualizar',e=>checkUpdates(e.target)),
+    mk('ao vivo (webcam)',()=>{closeSheet();openLive('local',SELF_NAME||'este PC')}),
     mk('cancelar',closeSheet)
   );
 }

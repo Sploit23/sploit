@@ -194,6 +194,35 @@ function loadKnown() {
 }
 let KNOWN = loadKnown();
 const saveKnown = () => fs.writeFileSync(KNOWN_FILE, JSON.stringify(KNOWN, null, 2));
+const AGENTS_FILE = path.join(__dirname, 'agents.json');
+const DEFAULT_AGENTS = [{ name: 'Bit', project: 'sploit', machine: 'local', role: 'base da malha', tools: 'all', at: Date.now() }];
+function loadAgents() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(AGENTS_FILE, 'utf8'));
+    if (Array.isArray(raw)) return raw;
+  } catch {}
+  return DEFAULT_AGENTS.map(a => ({ ...a }));
+}
+let AGENTS = loadAgents();
+const saveAgents = () => fs.writeFileSync(AGENTS_FILE, JSON.stringify(AGENTS, null, 2));
+if (!fs.existsSync(AGENTS_FILE)) try { saveAgents() } catch {}
+const agentView = () => AGENTS.map(a => {
+  const p = PROJECTS.find(x => x.name === a.project);
+  const dev = KNOWN.find(d => d.hostname === a.machine || d.dnsName === a.machine);
+  return {
+    ...a,
+    machine: a.machine === 'local' ? getDeviceName() : a.machine,
+    path: p ? p.path : null,
+    online: a.machine === 'local' ? true : dev ? dev.online !== false : null,
+  };
+});
+const agentFor = (name, project) => {
+  const n = String(name || '').trim().toLowerCase();
+  const pr = String(project || '').trim().toLowerCase();
+  return AGENTS.find(a => n && a.name.toLowerCase() === n)
+    || (pr && AGENTS.find(a => a.project.toLowerCase() === pr))
+    || null;
+};
 // mesma descoberta usada por /api/peers e por announceToPeers() -- sonda o
 // /health de cada peer do Tailscale direto por IP, sem trocar token nenhum.
 async function discoverForgePeers() {
@@ -1327,6 +1356,26 @@ const srv = http.createServer(async (req, res) => {
     // pedidos em linguagem natural pro piloto operar a malha (ver runTask).
     // GET é barato de propósito: o app do celular faz polling enquanto a
     // tela de Pedidos está aberta e o push avisa se o app estiver fechado.
+    if (u.pathname === '/api/agents' && req.method === 'GET') return J(agentView());
+    if (u.pathname === '/api/agents' && req.method === 'POST') {
+      const b = await readBody(req);
+      const name = String(b.name || '').trim().slice(0, 40);
+      const project = String(b.project || '').trim().slice(0, 64);
+      if (!name || !project) return J({ error: 'name e project são obrigatórios' }, 400);
+      if (!/^[\w .-]+$/.test(name)) return J({ error: 'nome inválido' }, 400);
+      if (AGENTS.some(a => a.name.toLowerCase() === name.toLowerCase())) return J({ error: 'agente já existe' }, 409);
+      const a = {
+        name,
+        project,
+        machine: String(b.machine || 'local').trim().slice(0, 64) || 'local',
+        role: String(b.role || '').trim().slice(0, 160),
+        tools: 'all',
+        at: Date.now(),
+      };
+      AGENTS.push(a);
+      try { saveAgents() } catch {}
+      return J(agentView().find(x => x.name === a.name));
+    }
     if (u.pathname === '/api/tasks' && req.method === 'GET') return J(TASKS);
     if (u.pathname === '/api/task' && req.method === 'POST') {
       const b = await readBody(req);
@@ -1335,8 +1384,8 @@ const srv = http.createServer(async (req, res) => {
       // engine por pedido -- se não vier explícito, usa a preferência desta
       // máquina (getCoordinatorCli()); antes o Pedido sempre rodava via
       // opencode, ignorando até a config do próprio Coordenador.
-      const engine = b.engine === 'claude' || b.engine === 'opencode' ? b.engine : getCoordinatorCli();
-      const t = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), at: Date.now(), text, machine: String(b.machine || '').trim().slice(0, 64), project: String(b.project || '').trim().slice(0, 64), engine, status: 'queued' };
+      const engine = b.engine === 'claude' || b.engine === 'opencode' || b.engine === 'openclaw' ? b.engine : getCoordinatorCli();
+      const t = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), at: Date.now(), text, machine: String(b.machine || '').trim().slice(0, 64), project: String(b.project || '').trim().slice(0, 64), agent: String(b.agent || '').trim().slice(0, 40), engine, status: 'queued' };
       TASKS.push(t);
       if (TASKS.length > TASKS_CAP) TASKS = TASKS.slice(-TASKS_CAP);
       saveTasks();
@@ -1588,7 +1637,7 @@ const UPDATE_BASE = 'https://github.com/Sploit23/sploit/raw/refs/heads/dev/packa
 // auto-atualizava sozinho) por um script Node puro: entra na mesma lista
 // de auto-update por ser só isso, um .js. Só em bot não entra -- bot não
 // tem sessão de desktop pra mostrar terminal nenhum.
-const UPDATE_FILES = HEADLESS ? ['server.js', 'sessions-native.js', 'win-service.js'] : ['server.js', 'index.html', 'sessions-native.js', 'win-service.js', 'mcp-coordinator.js', 'bit.js'];
+const UPDATE_FILES = HEADLESS ? ['server.js', 'sessions-native.js', 'win-service.js'] : ['server.js', 'index.html', 'sessions-native.js', 'win-service.js', 'mcp-coordinator.js', 'bit.js', 'openclaw-mcp-bridge.js'];
 // toda vez que um arquivo daqui passar a depender de um pacote npm novo
 // (ex: mcp-coordinator.js precisando de @modelcontextprotocol/sdk+zod),
 // soma aqui -- senão o auto-update baixa o código novo, passa pelo
@@ -1973,11 +2022,13 @@ async function operatorPrompt(t) {
   const devices = [{ hostname: getDeviceName(), dnsName: selfDns, pilot: true, self: true }, ...KNOWN.map(d => ({ hostname: d.hostname, dnsName: d.dnsName, pilot: d.pilot === true }))];
   const target = String(t.machine || '').trim().toLowerCase();
   const hit = target && devices.find(d => d.hostname.toLowerCase() === target || d.dnsName.toLowerCase() === target);
+  const agent = agentFor(t.agent, t.project);
   return [
-    `Você é o operador da malha Sploit-Forge, rodando no piloto "${getDeviceName()}".`,
+    agent ? `Você é ${agent.name}, agente responsável por "${agent.project}" (${agent.role || 'projeto da malha'}), rodando no piloto "${getDeviceName()}".` : `Você é o operador da malha Sploit-Forge, rodando no piloto "${getDeviceName()}".`,
     'Ferramentas MCP disponíveis: list_devices, list_projects, run_command, read_file, write_file, edit_file, list_dir, update_app, dispatch, transfer_project, ask_local_model.',
     `Pedido do usuário: "${t.text}"`,
     'Máquinas: ' + devices.map(d => d.hostname + (d.self ? ' (este PC)' : d.pilot ? ' [piloto]' : ' [bot]')).join(', ') + '. Bots só respondem run_command/read_file/write_file/edit_file/list_dir -- não têm sessão de agente própria (dispatch só funciona em projetos, não direto num bot).',
+    agent ? `Seu projeto é "${agent.project}" -- use list_projects pra achar o caminho e leia "<caminho>/.sploit-handoff.md" antes de agir; se mudou alguma coisa, reescreva esse handoff no fim.` : '',
     hit ? `O pedido parece ser sobre "${hit.hostname}" (${hit.dnsName}) -- use machine="${hit.hostname}" nas ferramentas.` : '',
     t.project ? `Projeto atual fixado: "${t.project}" -- continue esse projeto, não comece outro; use list_projects pra achar o caminho e a máquina dele.` : '',
     'Se o pedido for sobre continuar/trabalhar num projeto específico: use list_projects pra achar o caminho e a máquina certa; leia "<caminho>/.sploit-handoff.md" com read_file (se existir) pra saber onde a última sessão parou; se o projeto for um repositório git com remote configurado, dê um `git pull` nele via run_command antes de agir.',
@@ -2080,6 +2131,36 @@ function opencodeHeadlessPrompt(directory, instruction, resumeId) {
   });
 }
 
+function openclawHeadlessPrompt(directory, instruction, agentId, sessionId) {
+  if (sessionId && !/^[\w-]+$/.test(sessionId)) return Promise.reject(new Error('sessionId inválido'));
+  return new Promise((resolve, reject) => {
+    const file = path.join(os.tmpdir(), 'forge-openclaw-' + Date.now() + '-' + crypto.randomBytes(4).toString('hex') + '.txt');
+    const bin = process.env.OPENCLAW_BIN || 'openclaw';
+    const agent = String(agentId || 'bit').replace(/[^a-zA-Z0-9_-]/g, '');
+    const sessionArg = sessionId ? ` --session-id '${sessionId}'` : '';
+    const cmd = `& '${bin}' agent --agent '${agent}' --message-file '${file}' --local --json --timeout 600${sessionArg}`;
+    fs.writeFileSync(file, instruction, 'utf8');
+    const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', cmd], { cwd: directory, env: CHILD_ENV, windowsHide: true });
+    let out = '', err = '';
+    child.stdout.on('data', d => out += d);
+    child.stderr.on('data', d => err += d);
+    const timer = setTimeout(() => { try { child.kill() } catch {} ; reject(new Error('openclaw headless: timeout (10min)')) }, 10 * 60 * 1000);
+    child.on('error', e => { clearTimeout(timer); try { fs.unlinkSync(file) } catch {} ; reject(e) });
+    child.on('exit', code => {
+      clearTimeout(timer);
+      try { fs.unlinkSync(file) } catch {}
+      if (code !== 0) return reject(new Error('openclaw saiu com código ' + code + ': ' + err.slice(0, 300)));
+      try {
+        const start = out.lastIndexOf('\n{');
+        const j = JSON.parse(start >= 0 ? out.slice(start + 1) : out.slice(out.indexOf('{')));
+        const text = (j.payloads || []).map(p => typeof p.text === 'string' ? p.text : '').join('\n').trim() || '(sem resposta)';
+        const nextSessionId = j.meta && j.meta.agentMeta && j.meta.agentMeta.sessionId;
+        resolve({ text, sessionId: nextSessionId });
+      } catch { reject(new Error('openclaw: resposta inesperada -- ' + out.slice(0, 300))) }
+    });
+  });
+}
+
 const APPROVAL_RE = /AGUARDA_APROVACAO:\s*(.+)/i;
 function applyTaskReply(t, reply) {
   const m = reply.match(APPROVAL_RE);
@@ -2103,15 +2184,18 @@ function notifyTask(t) {
 
 async function runTask(t) {
   t.status = 'running';
-  if (t.engine !== 'claude' && t.engine !== 'opencode') t.engine = getCoordinatorCli();
+  if (t.engine !== 'claude' && t.engine !== 'opencode' && t.engine !== 'openclaw') t.engine = getCoordinatorCli();
   saveTasks();
   try {
     fs.mkdirSync(COORD_DIR, { recursive: true });
     ensureCoordinatorMcpConfig();
     const prompt = await operatorPrompt(t);
+    const agent = (t.agent && agentFor(t.agent, null)) || agentFor(null, t.project);
     let reply, sessionId;
     if (t.engine === 'claude') {
       ({ text: reply, sessionId } = await claudeHeadlessPrompt(COORD_DIR, prompt, null));
+    } else if (t.engine === 'openclaw') {
+      ({ text: reply, sessionId } = await openclawHeadlessPrompt(COORD_DIR, prompt, agent ? agent.name : 'bit', null));
     } else {
       ({ text: reply, sessionId } = await opencodeHeadlessPrompt(COORD_DIR, prompt, null));
     }
@@ -2137,9 +2221,12 @@ async function resumeTask(t, approved) {
     ? 'Autorizado: pode fazer o que você perguntou. Continue e finalize o pedido, respondendo em no máximo 6 linhas o que fez.'
     : 'Negado: não faça essa ação. Finalize respondendo em no máximo 6 linhas o que você faria e o que ficou pendente.';
   try {
+    const agent = (t.agent && agentFor(t.agent, null)) || agentFor(null, t.project);
     let reply;
     if (t.engine === 'claude') {
       ({ text: reply } = await claudeHeadlessPrompt(COORD_DIR, followup, t.sessionId));
+    } else if (t.engine === 'openclaw') {
+      ({ text: reply } = await openclawHeadlessPrompt(COORD_DIR, followup, agent ? agent.name : 'bit', t.sessionId));
     } else {
       ({ text: reply } = await opencodeHeadlessPrompt(COORD_DIR, followup, t.sessionId));
     }
