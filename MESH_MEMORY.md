@@ -30,6 +30,7 @@ malha (Sploit-Forge)").
 
 - Forge (sploit): arquivos de `packages/opencode/src/cli/cmd/forge/app/` chegam aos PCs via `UPDATE_FILES` baixado de `raw.githubusercontent.com/Sploit23/sploit/dev/.../app/`, **não** via `assets.ts` (que só embute server.js/sessions-tmux.js/index.html/vendor/bit.js). Editar `mcp-coordinator.js` não exige regenerar assets.ts.
 - Forge (sploit): Pedido sem agente escolhido na UI é roteado pelo TEXTO (`inferAgentFromText` em server.js, `runTask`): casa por palavra inteira contra nome do agente, `project` e `machine` (hostname/dnsName via KNOWN); vence o alias mais longo. Só funciona se já existir um agente cadastrado (`/api/agents`) cujo project/machine apareça na mensagem — hoje em produção só há o Bit (sploit/local).
+- Forge (sploit): agentes dá pra criar/editar/remover pelo PWA (`POST /api/agents`, `PUT`/`DELETE /api/agents/:name`, mesma validação de nome; UI na tela Bots). `GET /api/agents` traz `machineRaw` (valor cru, ex: `local`) além de `machine` (nome de exibição) — use `machineRaw` ao editar, senão um agente local vira máquina inexistente.
 
 ## Peculiaridades de hardware/PC conhecidas
 
