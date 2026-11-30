@@ -347,6 +347,8 @@ body.with-nav #nav{display:flex}
 <div class="screen" id="bots">
   <div class="top"><div class="brand"><b>Bots</b></div><span class="tag" id="botscount">–</span></div>
   <div class="card" id="botlist"></div>
+  <div class="lbl">Agentes <a id="newagent">+ agente</a></div>
+  <div class="card" id="agentlist"></div>
 </div>
 
 <div class="screen" id="settings">
@@ -463,7 +465,7 @@ const show=id=>{
   document.body.classList.toggle('with-nav',NAV_SCREENS.includes(id));
   document.body.classList.toggle('on-central',id==='home');
   document.querySelectorAll('.navitem').forEach(b=>b.classList.toggle('on',b.dataset.go===id));
-  if(id==='bots')renderBots();
+  if(id==='bots'){renderBots();loadAgents()}
   if(id==='settings')renderSettings();
   if(id==='orders'||id==='home'){refreshOrders();renderOrdChips();connectEvents()}
   else disconnectEvents();
@@ -1228,6 +1230,75 @@ function renderBots(){
     row.append(work,order);L.append(row);
   });
 }
+/* ---------- Agentes (quem responde os Pedidos por projeto) ---------- */
+let AGENTS_LIST=[];
+function renderAgents(){
+  const L=$('#agentlist');if(!L)return;L.replaceChildren();
+  if(!AGENTS_LIST.length){L.append(h('div','mu','nenhum agente ainda — toque em "+ agente" pra criar.'));return}
+  AGENTS_LIST.forEach(a=>{
+    const row=h('div','botrow');row.style.cursor='pointer';
+    const head=h('div','ph');
+    head.append(h('b',0,a.name));
+    head.append(h('span','dot '+(a.online?'on':'off')));
+    row.append(head);
+    row.append(h('div','mu',(a.project||'?')+' · '+(a.machine||'local')+(a.online===false?' · offline':'')));
+    if(a.role)row.append(h('div','mu',a.role));
+    row.onclick=()=>openAgentMenu(a);
+    L.append(row);
+  });
+}
+async function loadAgents(){
+  try{const a=await api('/api/agents');ORD_AGENTS=a;AGENTS_LIST=a;renderAgents();renderOrdChips();paintOrdAgent()}
+  catch(e){const L=$('#agentlist');if(L&&!AGENTS_LIST.length)L.replaceChildren(h('div','mu','não consegui carregar os agentes'))}
+}
+function openAgentMenu(a){
+  sheet(
+    h('b',0,a.name),
+    h('div','mu',(a.project||'?')+' · '+(a.machine||'local')+(a.role?'\n'+a.role:'')),
+    mk('✎ renomear projeto responsável',()=>{closeSheet();openEditAgentSheet(a)}),
+    mk('⌫ remover agente',()=>confirmDelAgent(a),'dg'),
+    mk('cancelar',closeSheet)
+  );
+}
+function openNewAgentSheet(){
+  const n=h('input'),p=h('input'),r=h('input');
+  n.placeholder='nome (ex: Nina)';
+  p.placeholder='projeto responsável (ex: kiosk_natal)';
+  r.placeholder='função (opcional)';
+  const go=mk('criar',()=>{
+    const name=n.value.trim(),project=p.value.trim();
+    if(!name||!project)return alert('nome e projeto são obrigatórios');
+    go.textContent='criando…';go.disabled=true;
+    call('POST','/api/agents',{name,project,role:r.value.trim()})
+      .then(()=>loadAgents()).then(()=>closeSheet())
+      .catch(e=>{go.textContent='criar';go.disabled=false;alert(e.message||e)});
+  },'go');
+  sheet(h('b',0,'novo agente'),n,p,r,go,mk('cancelar',closeSheet));
+}
+function openEditAgentSheet(a){
+  const p=h('input');p.value=a.project||'';p.placeholder='projeto responsável';
+  const m=h('input');m.value=a.machineRaw||'local';m.placeholder='máquina (local ou nome do PC)';
+  const r=h('input');r.value=a.role||'';r.placeholder='função (opcional)';
+  const go=mk('salvar',()=>{
+    const project=p.value.trim();
+    if(!project)return alert('projeto é obrigatório');
+    go.textContent='salvando…';go.disabled=true;
+    call('PUT','/api/agents/'+encodeURIComponent(a.name),{project,machine:m.value.trim(),role:r.value.trim()})
+      .then(()=>loadAgents()).then(()=>closeSheet())
+      .catch(e=>{go.textContent='salvar';go.disabled=false;alert(e.message||e)});
+  },'go');
+  sheet(h('b',0,'editar '+a.name),h('div','mu','o nome do agente não muda aqui'),p,m,r,go,mk('cancelar',closeSheet));
+}
+function confirmDelAgent(a){
+  const go=mk('remover',()=>{
+    go.textContent='removendo…';go.disabled=true;
+    call('DELETE','/api/agents/'+encodeURIComponent(a.name))
+      .then(()=>loadAgents()).then(()=>closeSheet())
+      .catch(e=>{go.textContent='remover';go.disabled=false;alert(e.message||e)});
+  },'dg');
+  sheet(h('b',0,'remover '+a.name+'?'),h('div','mu','O agente deixa de responder Pedidos. Nada dos projetos ou arquivos é apagado.'),go,mk('cancelar',closeSheet));
+}
+$('#newagent').onclick=openNewAgentSheet;
 async function paintCli(){try{const c=await api('/api/coordinator-cli');const b=$('#setcli');if(b)b.textContent='CLI: '+(c.cli||'opencode')}catch{}}
 function renderSettings(){
   const sel=$('#setproject');if(!sel)return;sel.replaceChildren();
@@ -1321,7 +1392,7 @@ async function init(){
 }
 function start(ps){
   show('home');boot();PRJ_ALL=ps;renderPrjDevices();renderList(applyPrjFilter(ps));renderCentralProjects();document.body.classList.add('stats-loading');stats();refreshDevices();
-  api('/api/agents').then(a=>{ORD_AGENTS=a;renderOrdChips();paintOrdAgent()}).catch(()=>{});
+  loadAgents();
   clearInterval(timer);timer=setInterval(()=>{stats();refreshDevices()},5000);
   clearInterval(thinkTimer);pollThink();thinkTimer=setInterval(pollThink,2000);
   clearInterval(ordTimer);refreshOrders();ordTimer=setInterval(()=>{if(document.getElementById('orders').classList.contains('on'))refreshOrders()},4000);

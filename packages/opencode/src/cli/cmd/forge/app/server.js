@@ -225,6 +225,7 @@ const agentView = () => AGENTS.map(a => {
   return {
     ...a,
     machine: a.machine === 'local' ? getDeviceName() : a.machine,
+    machineRaw: a.machine,
     path: p ? p.path : null,
     online: a.machine === 'local' ? true : dev ? dev.online !== false : null,
   };
@@ -1460,6 +1461,32 @@ const srv = http.createServer(async (req, res) => {
         at: Date.now(),
       };
       AGENTS.push(a);
+      try { saveAgents() } catch {}
+      return J(agentView().find(x => x.name === a.name));
+    }
+    // editar/remover um agente existente pelo nome (PWA) -- mesma validação
+    // de nome do POST; reaproveita AGENTS/saveAgents/agentView pra não ter
+    // uma segunda fonte de verdade sobre a lista de agentes.
+    const agentNameMatch = u.pathname.match(/^\/api\/agents\/([^/]+)$/);
+    if (agentNameMatch && (req.method === 'PUT' || req.method === 'DELETE')) {
+      let name = '';
+      try { name = decodeURIComponent(agentNameMatch[1]).trim(); } catch { return J({ error: 'nome inválido' }, 400); }
+      if (!name) return J({ error: 'nome obrigatório' }, 400);
+      if (!/^[\w .-]+$/.test(name)) return J({ error: 'nome inválido' }, 400);
+      const idx = AGENTS.findIndex(a => a.name.toLowerCase() === name.toLowerCase());
+      if (idx === -1) return J({ error: 'agente não encontrado' }, 404);
+      if (req.method === 'DELETE') {
+        AGENTS.splice(idx, 1);
+        try { saveAgents() } catch {}
+        return J({ ok: true, removed: name });
+      }
+      const b = await readBody(req);
+      const project = String(b.project || '').trim().slice(0, 64);
+      if (!project) return J({ error: 'project é obrigatório' }, 400);
+      const a = AGENTS[idx];
+      a.project = project;
+      a.machine = String(b.machine != null && b.machine !== '' ? b.machine : a.machine || 'local').trim().slice(0, 64) || 'local';
+      a.role = String(b.role != null ? b.role : a.role || '').trim().slice(0, 160);
       try { saveAgents() } catch {}
       return J(agentView().find(x => x.name === a.name));
     }
