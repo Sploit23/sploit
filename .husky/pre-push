@@ -17,4 +17,6 @@ if (process.versions.bun !== expectedBunVersion) {
   console.warn(`Warning: Bun version ${process.versions.bun} differs from expected ${expectedBunVersion}`);
 }
 '
+export GOGC=30
+export GOMEMLIMIT=2GiB
 bun run --cwd packages/opencode typecheck -- --singleThreaded
