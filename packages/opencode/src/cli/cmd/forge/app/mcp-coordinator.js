@@ -213,6 +213,7 @@ function createMcpServer(ctx, scope) {
     description: "Envia uma instrução em linguagem natural pra sessão de outro projeto -- funciona igual esteja o projeto nesta máquina ou em outra do Sploit-Forge (resolvido automaticamente via list_projects). Reaproveita a sessão existente daquele projeto ou cria uma nova. Use pra 'continuar/trabalhar/ajustar o projeto X' -- não pra mover arquivos entre máquinas (use transfer_project).",
     inputSchema: { project: z.string(), instruction: z.string() },
   }, async ({ project, instruction }) => {
+    if (scope) return err(`agente "${scope.agent}" não tem a ferramenta dispatch -- essa ação é de nível de malha, fora do escopo de um agente de projeto.`);
     const entries = await listAllProjects(ctx);
     const entry = entries.find(e => e.alias === project);
     if (!entry) {
@@ -231,6 +232,7 @@ function createMcpServer(ctx, scope) {
     description: "Move os arquivos de um projeto inteiro de uma máquina Sploit-Forge pra outra. Use pra 'mandar/mover/copiar o projeto X pra máquina Y' -- não pra despachar uma instrução (use dispatch).",
     inputSchema: { alias: z.string(), toMachine: z.string() },
   }, async ({ alias, toMachine }) => {
+    if (scope) return err(`agente "${scope.agent}" não tem a ferramenta transfer_project -- essa ação é de nível de malha, fora do escopo de um agente de projeto.`);
     const entries = await listAllProjects(ctx);
     const entry = entries.find(e => e.alias === alias);
     if (!entry) return { content: [{ type: 'text', text: `Projeto "${alias}" não encontrado.` }], isError: true };
@@ -370,6 +372,7 @@ function createMcpServer(ctx, scope) {
     description: 'Força o Sploit-Forge a se atualizar AGORA (baixa a versão nova do branch dev e reinicia o serviço naquele PC). Com "machine" atualiza só aquela máquina; sem, atualiza todas as que estão online. Use pra "atualiza o Sploit", "põe a versão nova em todo mundo", "atualiza o app do PC X".',
     inputSchema: { machine: z.string().optional() },
   }, async ({ machine }) => {
+    if (scope) return err(`agente "${scope.agent}" não tem a ferramenta update_app -- essa ação é de nível de malha, fora do escopo de um agente de projeto.`);
     try {
       const devices = (await meshDevices(ctx)).filter(d => d.online);
       const targets = machine
