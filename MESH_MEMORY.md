@@ -46,9 +46,10 @@ malha (Sploit-Forge)").
 ## APIs/serviços externos usados em mais de um projeto
 
 - `raw.githubusercontent.com` (GitHub raw) serve versão em cache antiga
-  às vezes — sempre anexar um query param anti-cache (`?v=<timestamp>`)
-  e `Cache-Control: no-cache` em qualquer fetch que precise do conteúdo
+  às vezes — sempre anexar um query param anti-cache (`?v=<timestamp>`) e
+  `Cache-Control: no-cache` em qualquer fetch que precise do conteúdo
   mais recente de verdade.
+- Tailscale API: `POST https://api.tailscale.com/api/v2/tailnet/-/keys` (Basic auth `tskey-api-...:` com senha vazia; body `capabilities.devices.create` + `expirySeconds`, máx 90d/7776000s) gera auth key de uso único pra entrar no tailnet sem navegador/QR via `tailscale up --authkey=...`. Usado pelo `POST /api/invite` do FORGE (env `TAILSCALE_API_KEY` no `.env` do coordenador; sem ela cai no link manual).
 
 ## Espelhamento de projetos nos pilotos
 

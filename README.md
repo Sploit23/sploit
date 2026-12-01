@@ -162,6 +162,27 @@ elevado pelo UAC, enquanto setar `$env:FORGE_HEADLESS` numa linha separada
 já causou bot com tray instalado. O script imprime `Modo BOT ativo` no começo
 quando o flag foi reconhecido.
 
+**Entrar um PC novo sem clicar no Tailscale.** Normalmente o instalador
+imprime um link/QR de login do Tailscale e alguém precisa abrir e autorizar.
+Dá pra pular isso com uma *auth key* (chave de uso único, validade curta),
+gerada pelo próprio FORGE. No PC coordenador, coloque uma API access key do
+Tailscale (prefixo `tskey-api-`) no `.env` do SploitForge:
+
+```text
+TAILSCALE_API_KEY=tskey-api-...
+```
+
+e chame `POST /api/invite` (com o Bearer de sempre). A resposta traz
+`installCommand` já com `-AuthKey '<chave>'` -- é só rodar no PC novo; o
+`tailscale up --authkey=...` entra no tailnet sem navegador nem QR. Opções
+(no mesmo `.env`): `TAILSCALE_TAILNET` (padrão `-` = tailnet do dono da
+chave), `TAILSCALE_AUTHKEY_EXPIRY` (segundos, padrão 3600 = 1h, máx
+7776000 = 90 dias) e `TAILSCALE_AUTHKEY_TAGS` (ex: `tag:pc`, separado por
+vírgula). Sem `TAILSCALE_API_KEY`, o `/api/invite` só devolve o comando
+manual de sempre -- nada quebra. A API usada é
+`POST https://api.tailscale.com/api/v2/tailnet/{tailnet}/keys` com
+`reusable:false`, `ephemeral:false`, `preauthorized:true`.
+
 Sessões de terminal usam ConPTY nativo (mesma base do terminal do VS
 Code) em vez de tmux -- sobrevivem a desconectar/reconectar o celular,
 mas são encerradas se o serviço for reiniciado (ex: ao atualizar o

@@ -106,6 +106,17 @@ const NPM_BIN = WIN ? path.join(path.dirname(process.execPath), 'npm.cmd') : 'np
 // fallback que o forge-tray já usa (ver resolveTailscaleExe em
 // packages/forge-tray/src/pairing.ts).
 const TAILSCALE_EXE = WIN && fs.existsSync('C:\\Program Files\\Tailscale\\tailscale.exe') ? 'C:\\Program Files\\Tailscale\\tailscale.exe' : 'tailscale';
+// --- convite de PC novo (POST /api/invite) ---
+// Auth key do Tailscale permite um PC entrar no tailnet sozinho, sem abrir
+// navegador nem clicar em link/QR: `tailscale up --authkey=...`. A chave de
+// API que gera isso fica SÓ no .env deste PC (nunca no git). Sem ela, o
+// /api/invite cai no comando manual de sempre. TS_API_KEY aceito como alias.
+// expirySeconds: 1h por padrão (máximo da API é 90 dias = 7776000s).
+const TS_API_KEY = process.env.TAILSCALE_API_KEY || process.env.TS_API_KEY || '';
+const TS_TAILNET = process.env.TAILSCALE_TAILNET || '-';
+const TS_AUTHKEY_EXPIRY = Math.max(60, Math.min(7776000, parseInt(process.env.TAILSCALE_AUTHKEY_EXPIRY, 10) || 3600));
+const TS_AUTHKEY_TAGS = (process.env.TAILSCALE_AUTHKEY_TAGS || '').split(',').map(s => s.trim()).filter(Boolean);
+const INSTALLER_URL = 'https://github.com/Sploit23/sploit/raw/refs/heads/dev/packages/opencode/src/cli/cmd/forge/app/win-native-install.ps1';
 // 0.0.0.0, não 127.0.0.1 -- senão o processo nunca escuta em nenhum endereço
 // alcançável por outra máquina, e /api/peers (que depende de sondar o /health
 // de cada peer do Tailscale direto por IP) nunca encontra nada, mesmo com o
@@ -1440,6 +1451,83 @@ const srv = http.createServer(async (req, res) => {
       // isso só dava pra saber o motivo entrando na máquina via /api/exec.
       try { return send('text/plain', fs.readFileSync(UPDATE_LOG, 'utf8')) }
       catch { return send('text/plain', '(nenhum log ainda)') }
+    }
+    if (u.pathname === '/api/invite' && req.method === 'POST') {
+      // Gera uma auth key de uso único (reusable:false) pro PC novo entrar no
+      // tailnet sem navegador/QR, e devolve o comando de instalação PRONTO, já
+      // com -AuthKey. Sem TAILSCALE_API_KEY no .env deste PC, cai no link
+      // manual de sempre (não quebra nada pra quem não configurou).
+      // Doc: POST https://api.tailscale.com/api/v2/tailnet/{tailnet}/keys,
+      // Basic auth com a API access key (senha vazia), body com
+      // capabilities.devices.create + expirySeconds.
+      const bust = Date.now();
+      const installer = INSTALLER_URL + '?v=' + bust;
+      const psBoot = 'Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; ';
+      const manualCmd = psBoot + 'irm ' + installer + ' | iex';
+      const manualHeadless = psBoot + '& ([scriptblock]::Create((irm ' + installer + '))) -Headless';
+      if (!TS_API_KEY) {
+        return J({
+          ok: true,
+          configured: false,
+          warning: 'TAILSCALE_API_KEY não configurada nesta máquina -- gerando link manual de sempre (abrir navegador/QR). Configure TAILSCALE_API_KEY no .env do SploitForge pra o PC novo entrar sem nenhum clique.',
+          authKey: null,
+          installCommand: manualCmd,
+          headlessCommand: manualHeadless,
+          installerUrl: installer,
+        });
+      }
+      try {
+        const body = {
+          capabilities: { devices: { create: { reusable: false, ephemeral: false, preauthorized: true } } },
+          expirySeconds: TS_AUTHKEY_EXPIRY,
+          description: 'forge-invite',
+        };
+        if (TS_AUTHKEY_TAGS.length) body.capabilities.devices.create.tags = TS_AUTHKEY_TAGS;
+        const r = await fetch('https://api.tailscale.com/api/v2/tailnet/' + encodeURIComponent(TS_TAILNET) + '/keys', {
+          method: 'POST',
+          headers: {
+            Authorization: 'Basic ' + Buffer.from(TS_API_KEY + ':').toString('base64'),
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(15000),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !j.key) {
+          return J({
+            ok: false,
+            configured: true,
+            error: 'Tailscale recusou gerar a auth key (' + r.status + '): ' + (j.message || j.error || 'sem detalhe') + '. Caindo no link manual de sempre.',
+            authKey: null,
+            installCommand: manualCmd,
+            headlessCommand: manualHeadless,
+            installerUrl: installer,
+          }, 502);
+        }
+        const q = "'" + String(j.key).replace(/'/g, "''") + "'";
+        const autoCmd = psBoot + '& ([scriptblock]::Create((irm ' + installer + '))) -AuthKey ' + q;
+        const autoHeadless = psBoot + '& ([scriptblock]::Create((irm ' + installer + '))) -AuthKey ' + q + ' -Headless';
+        return J({
+          ok: true,
+          configured: true,
+          authKey: j.key,
+          expiresAt: j.expires || null,
+          expirySeconds: TS_AUTHKEY_EXPIRY,
+          installCommand: autoCmd,
+          headlessCommand: autoHeadless,
+          installerUrl: installer,
+        });
+      } catch (e) {
+        return J({
+          ok: false,
+          configured: true,
+          error: 'Falha falando com a API do Tailscale: ' + String(e.message || e).slice(0, 200) + '. Caindo no link manual de sempre.',
+          authKey: null,
+          installCommand: manualCmd,
+          headlessCommand: manualHeadless,
+          installerUrl: installer,
+        }, 502);
+      }
     }
     // pedidos em linguagem natural pro piloto operar a malha (ver runTask).
     // GET é barato de propósito: o app do celular faz polling enquanto a

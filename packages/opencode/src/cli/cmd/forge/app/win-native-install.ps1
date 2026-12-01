@@ -17,10 +17,15 @@
 # numa linha separada é frágil e já causou bot com tray instalado.
 #   Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; & ([scriptblock]::Create((irm https://github.com/Sploit23/sploit/raw/refs/heads/dev/packages/opencode/src/cli/cmd/forge/app/win-native-install.ps1))) -Headless
 #
+# -AuthKey <tskey-auth-...> entra no tailnet sozinho, sem abrir navegador nem
+# clicar em link/QR (`tailscale up --authkey=...`). Gere o comando pronto com
+# o POST /api/invite do FORGE (precisa de TAILSCALE_API_KEY no .env do
+# coordenador). Se a chave falhar, o script cai no login manual de sempre.
+#
 # Se faltar alguma dependência (winget, Node), o script avisa exatamente o
 # que falta em vez de travar silenciosamente.
 
-param([switch]$Headless)
+param([switch]$Headless, [string]$AuthKey)
 $HEADLESS = $Headless -or [bool]$env:FORGE_HEADLESS
 if ($HEADLESS) {
     Write-Host "==> Modo BOT ativo: só serviço + shell remoto (sem IA local, bandeja, UI web, MCP ou push)."
@@ -50,10 +55,17 @@ if (-not (Test-Admin)) {
     $self = $MyInvocation.MyCommand.Path
     if (-not $self) {
         $self = Join-Path $env:TEMP "sploit-forge-win-native-install.ps1"
-        Invoke-WebRequest -Uri "$BASE_URL/win-native-install.ps1" -OutFile $self -UseBasicParsing
+        # cache-bust: raw.githubusercontent às vezes serve versão velha; sem
+        # isso a cópia elevada podia não ter -AuthKey e o relançamento abaixo
+        # falharia com "parâmetro não encontrado".
+        $cacheBust = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        Invoke-WebRequest -Uri "$BASE_URL/win-native-install.ps1?v=$cacheBust" -OutFile $self -UseBasicParsing -Headers @{ 'Cache-Control' = 'no-cache' }
     }
     $elevArgs = @("-NoExit", "-ExecutionPolicy", "Bypass", "-File", $self)
     if ($HEADLESS) { $elevArgs += "-Headless" }
+    # repassa a auth key pro processo elevado -- senão o tailnet só entraria
+    # na janela sem admin (que não existe) e o relançamento cairia no manual.
+    if ($AuthKey) { $elevArgs += @("-AuthKey", $AuthKey) }
     Start-Process powershell -Verb RunAs -ArgumentList $elevArgs
     Write-Host "Continua na janela nova (Administrador) que acabou de abrir."
     exit 0
@@ -389,6 +401,26 @@ if ($tsBroken) {
     } catch { Write-Host "  (falha ao limpar o estado: $($_.Exception.Message))" }
     Start-Sleep -Seconds 10
     $st = Get-TsStatus
+}
+# Auth key opcional (gerada pelo /api/invite do FORGE): entra no tailnet sem
+# navegador/QR, via `tailscale up --authkey=...`. Se a chave falhar (expirada,
+# já usada, tailnet errado), cai no fluxo manual logo abaixo -- nunca impede a
+# instalação de terminar.
+if ($AuthKey -and (-not $st -or $st.BackendState -ne 'Running')) {
+    Write-Host "  Entrando no tailnet com auth key (sem navegador)..."
+    try {
+        & $tailscaleExe up "--authkey=$AuthKey" --qr=false --accept-routes=false 2>&1 | Out-String | Write-Host
+    } catch { Write-Host "  (tailscale up com auth key falhou: $($_.Exception.Message))" }
+    for ($i = 0; $i -lt 20; $i++) {
+        Start-Sleep -Seconds 2
+        $st = Get-TsStatus
+        if ($st -and $st.BackendState -eq 'Running') { break }
+    }
+    if ($st -and $st.BackendState -eq 'Running') {
+        Write-Host "  Tailscale conectado via auth key."
+    } else {
+        Write-Host "  Auth key não conectou -- caindo no login manual de sempre."
+    }
 }
 if (-not $st -or $st.BackendState -ne 'Running') {
     Write-Host "  Maquina fora do tailnet -- gerando link de login..."
