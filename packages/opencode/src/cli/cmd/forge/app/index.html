@@ -1699,7 +1699,11 @@ async function inviteNewPc(){
   const btn=$('#invitebtn'), st=$('#invitestatus');
   btn.disabled=true; btn.textContent='gerando convite…'; st.textContent='';
   let r;
-  try{ r=await call('POST','/api/invite',{}) }
+  try{
+    const res=await fetch('/api/invite',{method:'POST',headers:{Authorization:'Bearer '+TOKEN,'Content-Type':'application/json'},body:'{}'});
+    r=await res.json();
+    if(!res.ok&&!r.installCommand) throw new Error(r.error||('HTTP '+res.status));
+  }
   catch(e){ btn.disabled=false; btn.textContent='convidar PC novo (sem clicar no Tailscale)'; st.textContent='falhou: '+(e.message||e); return }
   btn.disabled=false; btn.textContent='convidar outro PC (gera outra chave)';
   const cmd=r.installCommand||'';
