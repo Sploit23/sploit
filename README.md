@@ -172,9 +172,11 @@ Tailscale (prefixo `tskey-api-`) no `.env` do SploitForge:
 TAILSCALE_API_KEY=tskey-api-...
 ```
 
-e chame `POST /api/invite` (com o Bearer de sempre). A resposta traz
-`installCommand` já com `-AuthKey '<chave>'` -- é só rodar no PC novo; o
-`tailscale up --authkey=...` entra no tailnet sem navegador nem QR. Opções
+e chame `POST /api/invite` (com o Bearer de sempre) -- ou, no app, abra
+**Pareamento** e toque em **"convidar PC novo (sem clicar no Tailscale)"**.
+A resposta traz `installCommand` já com `-AuthKey '<chave>'` -- é só rodar
+no PC novo; o `tailscale up --authkey=...` entra no tailnet sem navegador
+nem QR. Opções
 (no mesmo `.env`): `TAILSCALE_TAILNET` (padrão `-` = tailnet do dono da
 chave), `TAILSCALE_AUTHKEY_EXPIRY` (segundos, padrão 3600 = 1h, máx
 7776000 = 90 dias) e `TAILSCALE_AUTHKEY_TAGS` (ex: `tag:pc`, separado por
