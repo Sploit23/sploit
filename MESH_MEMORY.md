@@ -50,6 +50,7 @@ malha (Sploit-Forge)").
   `Cache-Control: no-cache` em qualquer fetch que precise do conteúdo
   mais recente de verdade.
 - Tailscale API: `POST https://api.tailscale.com/api/v2/tailnet/-/keys` (Basic auth `tskey-api-...:` com senha vazia; body `capabilities.devices.create` + `expirySeconds`, máx 90d/7776000s) gera auth key de uso único pra entrar no tailnet sem navegador/QR via `tailscale up --authkey=...`. Usado pelo `POST /api/invite` do FORGE (env `TAILSCALE_API_KEY` no `.env` do coordenador; sem ela cai no link manual).
+- Tailscale: apesar do console só oferecer validade de 1–90 **dias** pra auth key, a API aceita `expirySeconds` curto — testado de verdade em 02/12/2026 com `3600` (1h) e a chave voltou com `expires` exatamente 1h depois. Bom pra convite de uso único. Revogar chave: `DELETE /api/v2/tailnet/{tailnet}/keys/{id}` (id vem no POST, campo `id`).
 
 ## Espelhamento de projetos nos pilotos
 
