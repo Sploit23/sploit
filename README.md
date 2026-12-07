@@ -185,6 +185,30 @@ manual de sempre -- nada quebra. A API usada é
 `POST https://api.tailscale.com/api/v2/tailnet/{tailnet}/keys` com
 `reusable:false`, `ephemeral:false`, `preauthorized:true`.
 
+**Portal de Arquivos (compartilhar uma pasta com gente de fora da malha).**
+Pra dar acesso a uma pasta real do disco (fotos, planilhas, projetos) pra
+quem não tem Tailscale -- só um link, sem instalar nada --, configure no
+`.env` deste PC:
+
+```text
+PORTAL_ROOT=C:\Users\voce\Desktop\Portal Equipe
+PORTAL_TOKEN=<string bem longa e aleatória>
+```
+
+Com as duas variáveis setadas, `GET /portal/<PORTAL_TOKEN>/` serve uma
+paginazinha simples (sem login algum -- o token na própria URL é o acesso)
+que lista, baixa, envia, apaga arquivo e cria pasta dentro de `PORTAL_ROOT`
+e só dentro dela (nunca o resto do disco). É um sistema de acesso
+TOTALMENTE separado do Bearer `FORGE_TOKEN` -- o token do Portal nunca
+abre rota administrativa (`/api/*`), e o Bearer administrativo não abre o
+Portal. Sem as duas variáveis, `/portal/*` nem existe (404 normal). Pra
+expor isso pra internet de verdade (não só dentro do tailnet), use
+`tailscale funnel --set-path=/portal http://127.0.0.1:<porta>/portal` --
+isso publica só esse caminho, o resto do FORGE continua só na malha.
+Cada acesso fica registrado em `portal-access.log` (na raiz da instalação,
+fora de `PORTAL_ROOT`, pra nunca aparecer navegável dentro do próprio
+Portal).
+
 Sessões de terminal usam ConPTY nativo (mesma base do terminal do VS
 Code) em vez de tmux -- sobrevivem a desconectar/reconectar o celular,
 mas são encerradas se o serviço for reiniciado (ex: ao atualizar o

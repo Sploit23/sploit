@@ -117,6 +117,27 @@ const TS_TAILNET = process.env.TAILSCALE_TAILNET || '-';
 const TS_AUTHKEY_EXPIRY = Math.max(60, Math.min(7776000, parseInt(process.env.TAILSCALE_AUTHKEY_EXPIRY, 10) || 3600));
 const TS_AUTHKEY_TAGS = (process.env.TAILSCALE_AUTHKEY_TAGS || '').split(',').map(s => s.trim()).filter(Boolean);
 const INSTALLER_URL = 'https://github.com/Sploit23/sploit/raw/refs/heads/dev/packages/opencode/src/cli/cmd/forge/app/win-native-install.ps1';
+// --- Portal de Arquivos público (compartilhar UMA pasta real do disco) ---
+// Ativação só por .env desta máquina, igual FMM_ENGINE_DIR. Serve gente de
+// FORA da malha Tailscale, só pelo link: o token viaja na própria URL
+// (/portal/<token>/...) e é um sistema de auth TOTALMENTE separado do
+// Bearer FORGE_TOKEN. O token do Portal nunca vale como Bearer admin e as
+// rotas /portal/* nunca entram no bloco /api/* (controle total da máquina).
+// Sem as DUAS variáveis o recurso inteiro não existe -- /portal/* cai no
+// 404 final, igual a qualquer caminho desconhecido.
+const PORTAL_ROOT = (process.env.PORTAL_ROOT || '').trim();
+const PORTAL_TOKEN = (process.env.PORTAL_TOKEN || '').trim();
+// realpath resolve symlinks/junções no boot: toda checagem de contenção
+// depois usa o caminho REAL, senão um link dentro da pasta compartilhada
+// poderia apontar pra C:\Windows por exemplo.
+let PORTAL_REAL_ROOT = '';
+if (PORTAL_ROOT && PORTAL_TOKEN) {
+  try {
+    if (fs.statSync(PORTAL_ROOT).isDirectory()) PORTAL_REAL_ROOT = fs.realpathSync(PORTAL_ROOT);
+    else console.error('[portal] PORTAL_ROOT não é uma pasta: ' + PORTAL_ROOT);
+  } catch (e) { console.error('[portal] PORTAL_ROOT inacessível: ' + PORTAL_ROOT + ' (' + (e.message || e) + ')'); }
+}
+const PORTAL_ON = !!PORTAL_REAL_ROOT;
 // 0.0.0.0, não 127.0.0.1 -- senão o processo nunca escuta em nenhum endereço
 // alcançável por outra máquina, e /api/peers (que depende de sondar o /health
 // de cada peer do Tailscale direto por IP) nunca encontra nada, mesmo com o
@@ -449,6 +470,48 @@ function moveToTrash(p) {
 
 const ok = t => typeof t === 'string' && t.length === TOKEN.length &&
   crypto.timingSafeEqual(Buffer.from(t), Buffer.from(TOKEN));
+// auth do Portal -- separada de propósito: compara só com PORTAL_TOKEN, nunca
+// com FORGE_TOKEN. Comprimento diferente nem chega no timingSafeEqual (que
+// lança se os buffers tiverem tamanhos diferentes). Token vazio nunca vale.
+const portalOk = t => PORTAL_TOKEN.length > 0 && typeof t === 'string' && t.length === PORTAL_TOKEN.length &&
+  crypto.timingSafeEqual(Buffer.from(t), Buffer.from(PORTAL_TOKEN));
+// resolve um caminho relativo DENTRO de PORTAL_REAL_ROOT (nunca fora). Usa
+// realpath porque o caminho pedido pode ser/atravessar um symlink ou junção
+// que aponte pra fora da pasta compartilhada -- comparar só o texto do path
+// não pegaria isso. Devolve { rel, real } ou null (não existe/fora).
+function portalPath(rel) {
+  if (!PORTAL_ON) return null;
+  const raw = String(rel || '').replace(/^[/\\]+/, '');
+  if (raw.includes('\0')) return null;
+  let real;
+  try { real = fs.realpathSync(path.resolve(PORTAL_REAL_ROOT, raw)); } catch { return null; }
+  if (real !== PORTAL_REAL_ROOT && !real.startsWith(PORTAL_REAL_ROOT + path.sep)) return null;
+  return { rel: path.relative(PORTAL_REAL_ROOT, real).split(path.sep).join('/'), real };
+}
+// resolve onde um arquivo/pasta NOVO deve nascer (upload, nova pasta) -- a
+// pasta-mãe precisa existir de verdade dentro da raiz (via portalPath), o
+// nome em si é só um componente (sem '/', '\\', nulo, '.' ou '..') colado
+// nela -- nunca passa por realpath (o alvo ainda não existe no disco).
+function portalNewPath(parentRel, name) {
+  if (!PORTAL_ON) return null;
+  const n = String(name || '');
+  if (!n || n === '.' || n === '..' || /[\\/]|\0/.test(n)) return null;
+  const parent = portalPath(parentRel);
+  if (!parent) return null;
+  let pst; try { pst = fs.statSync(parent.real); } catch { return null; }
+  if (!pst.isDirectory()) return null;
+  const real = path.join(parent.real, n);
+  if (path.dirname(real) !== parent.real) return null;
+  return { rel: (parent.rel ? parent.rel + '/' : '') + n, real };
+}
+const PORTAL_LOG = path.join(__dirname, 'portal-access.log');
+function portalLog(req, note) {
+  try {
+    const ip = req.socket && req.socket.remoteAddress || '?';
+    const line = `[${new Date().toISOString()}] ${ip} ${req.method} ${note}\n`;
+    fs.appendFile(PORTAL_LOG, line, () => {});
+  } catch {}
+}
 
 // os.loadavg() sempre devolve zero no Windows (não é um conceito que existe
 // lá) -- amostragem por delta nos ticks de os.cpus() funciona igual nos dois
@@ -573,6 +636,210 @@ document.getElementById('tkok').onclick=function(){
 load();setInterval(load,8000);
 </script></body></html>`;
 
+// --- Portal de Arquivos público (/portal/<token>/) ---
+// Compartilha UMA pasta real do disco com gente de fora da malha, só pelo
+// link (token na URL). Fica embutido em server.js pelo MESMO motivo do
+// HUB_HTML: viaja sozinho no auto-update normal, inclusive em bot headless
+// (UPDATE_FILES já inclui server.js), sem passar por index.html/assets.ts.
+// Nenhuma ligação com as rotas /api/* administrativas -- auth própria.
+const PORTAL_HTML = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1220"><title>Portal de Arquivos</title>
+<style>
+:root{--bg:#0b1220;--card:#121a2b;--line:#22304a;--tx:#e6edf7;--dim:#8ba0bd;--accent:#38bdf8;--gold:#fbbf24}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;min-height:100vh;background:linear-gradient(180deg,#0b1220,#070c15 60%);color:var(--tx);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{position:sticky;top:0;z-index:5;background:#0b1220e8;backdrop-filter:blur(10px);border-bottom:1px solid var(--line);padding:14px 16px}
+.hd{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+h1{margin:0;font-size:17px;font-weight:700;letter-spacing:.2px}
+h1 span{color:var(--accent)}
+.actions{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--tx);font:13px system-ui,sans-serif;cursor:pointer;text-decoration:none}
+.btn:hover{border-color:#35507a}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:#062235;font-weight:700}
+.crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:10px;font-size:13px;color:var(--dim)}
+.crumbs a{color:var(--accent);text-decoration:none;cursor:pointer;padding:2px 5px;border-radius:6px;word-break:break-all}
+.crumbs a:hover{background:#152238}
+.crumbs .sep{color:#3c5070}
+.search{margin-top:10px}
+.search input{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:#0a111e;color:var(--tx);font-size:14px;outline:none}
+.search input:focus{border-color:var(--accent)}
+main{padding:12px 16px 40px;max-width:920px;margin:0 auto}
+#list{display:flex;flex-direction:column;gap:6px}
+.row{display:flex;align-items:center;gap:12px;padding:11px 13px;background:var(--card);border:1px solid var(--line);border-radius:11px;cursor:pointer;transition:border-color .12s,background .12s}
+.row:hover{border-color:#35507a;background:#152238}
+.ico{width:32px;height:32px;flex:0 0 auto;display:grid;place-items:center;border-radius:8px;background:#0a111e;color:#7dd3fc}
+.ico.dir{color:var(--gold)}
+.meta{min-width:0;flex:1}
+.nm{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sz{font-size:11.5px;color:var(--dim);font-family:ui-monospace,Consolas,monospace}
+.dl{flex:0 0 auto;color:var(--dim);padding:4px 6px;border-radius:8px;display:grid;place-items:center}
+.dl:hover{color:var(--accent);background:#0a111e}
+.trash{flex:0 0 auto;color:var(--dim);padding:6px;border-radius:8px;display:grid;place-items:center}
+.trash:hover{color:#f87171;background:#0a111e}
+#empty,#err{padding:40px 10px;text-align:center;color:var(--dim)}
+#err{color:#f87171}
+.foot{margin-top:18px;text-align:center;color:#54688a;font-size:11.5px}
+.hidden{display:none!important}
+.ovl{position:fixed;inset:0;background:#05080fcc;display:flex;align-items:center;justify-content:center;padding:16px;z-index:20}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;max-width:320px;width:100%}
+.card p{margin:0 0 14px;font-size:14px;word-break:break-word}
+.card input{width:100%;padding:9px 10px;border-radius:8px;border:1px solid var(--line);background:#0a111e;color:var(--tx);font-size:14px;outline:none;margin-bottom:14px}
+.card input:focus{border-color:var(--accent)}
+.card .row2{display:flex;gap:8px;justify-content:flex-end}
+.btn.danger{background:#ef4444;border-color:#ef4444;color:#fff;font-weight:700}
+@media(max-width:520px){h1{font-size:15px}.btn{padding:7px 10px}main{padding:10px 10px 34px}header{padding:12px 10px}}
+</style></head><body>
+<header>
+ <div class="hd"><h1>Portal <span>de Arquivos</span></h1>
+  <div class="actions">
+   <button id="mkdir" class="btn" type="button">+ Pasta</button>
+   <button id="up" class="btn" type="button">Enviar</button>
+   <input id="upf" type="file" multiple style="display:none">
+   <a id="dlfolder" class="btn pri" href="#">Baixar pasta</a>
+   <button id="copy" class="btn" type="button">Copiar link</button>
+  </div>
+ </div>
+ <div id="crumbs" class="crumbs"></div>
+ <div class="search"><input id="q" placeholder="filtrar nesta pasta..." autocomplete="off"></div>
+</header>
+<main>
+ <div id="list"></div>
+ <div id="empty" class="hidden">pasta vazia</div>
+ <div id="err" class="hidden"></div>
+ <div class="foot">Compartilhado por link. Quem tem este link só enxerga esta pasta.</div>
+</main>
+<div id="ovl" class="ovl hidden"><div class="card" id="ovlcard"></div></div>
+<script>
+(function(){
+ var parts=location.pathname.split('/').filter(Boolean);
+ var seg=parts[1]||'';
+ var base='/portal/'+seg+'/';
+ var cur='', data=[];
+ var $=function(s){return document.querySelector(s)};
+ var ICO_DIR='<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+ var ICO_FILE='<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
+ var ICO_DL='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>';
+ var ICO_NEXT='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m9 6 6 6-6 6"/></svg>';
+ var ICO_TRASH='<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m-8 0 1 13a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1l1-13"/></svg>';
+ function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+ function fmt(n){if(n==null||!n)return '';var u=['B','KB','MB','GB','TB'];var i=0;while(n>=1024&&i<u.length-1){n/=1024;i++}return (i?n.toFixed(n<10?1:0):n)+' '+u[i]}
+ function dt(t){if(!t)return '';try{return new Date(t).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'})}catch(e){return new Date(t).toLocaleString('pt-BR')}}
+ function join(a,b){return a?a+'/'+b:b}
+ function pathOf(rel){return '/portal/'+seg+'/?path='+encodeURIComponent(rel)}
+ function renderCrumbs(){
+   var bits=cur?cur.split('/'):[];
+   var h='<a data-p="">raiz</a>', acc='';
+   bits.forEach(function(b){acc=join(acc,b);h+='<span class="sep">/</span><a data-p="'+esc(acc)+'">'+esc(b)+'</a>'});
+   var c=$('#crumbs');c.innerHTML=h;
+   Array.prototype.forEach.call(c.querySelectorAll('a'),function(a){a.onclick=function(){go(a.getAttribute('data-p'))}});
+ }
+ function render(){
+   renderCrumbs();
+   var q=($('#q').value||'').toLowerCase();
+   var rows=data.filter(function(e){return !q||e.name.toLowerCase().indexOf(q)>=0});
+   $('#list').innerHTML=rows.map(function(e){
+     var rel=join(cur,e.name);
+     var url=base+'download?path='+encodeURIComponent(rel);
+     return '<div class="row" data-rel="'+esc(rel)+'" data-dir="'+(e.dir?1:0)+'" data-url="'+esc(url)+'">'+
+       '<div class="ico'+(e.dir?' dir':'')+'">'+(e.dir?ICO_DIR:ICO_FILE)+'</div>'+
+       '<div class="meta"><div class="nm">'+esc(e.name)+'</div><div class="sz">'+(e.dir?'pasta':fmt(e.size))+(e.modified?' &middot; '+esc(dt(e.modified)):'')+'</div></div>'+
+       (e.dir?'':'<span class="trash" data-del="'+esc(rel)+'" data-nm="'+esc(e.name)+'" title="apagar">'+ICO_TRASH+'</span>')+
+       '<span class="dl">'+(e.dir?ICO_NEXT:ICO_DL)+'</span></div>';
+   }).join('');
+   $('#empty').classList.toggle('hidden',rows.length>0);
+   Array.prototype.forEach.call(document.querySelectorAll('.row'),function(el){
+     el.onclick=function(ev){
+       if(el.getAttribute('data-dir')==='1'){ev.preventDefault();go(el.getAttribute('data-rel'))}
+       else location.href=el.getAttribute('data-url');
+     };
+   });
+   Array.prototype.forEach.call(document.querySelectorAll('.trash'),function(el){
+     el.onclick=function(ev){
+       ev.preventDefault();ev.stopPropagation();
+       confirmDelete(el.getAttribute('data-del'),el.getAttribute('data-nm'));
+     };
+   });
+ }
+ function showOvl(html){$('#ovlcard').innerHTML=html;$('#ovl').classList.remove('hidden')}
+ function hideOvl(){$('#ovl').classList.add('hidden');$('#ovlcard').innerHTML=''}
+ function showErr(msg){$('#err').textContent=msg;$('#err').classList.remove('hidden')}
+ function confirmDelete(rel,name){
+   showOvl('<p>Apagar "'+esc(name)+'"? Essa ação não pode ser desfeita.</p>'+
+     '<div class="row2"><button class="btn" id="delno" type="button">Cancelar</button>'+
+     '<button class="btn danger" id="delyes" type="button">Apagar</button></div>');
+   $('#delno').onclick=hideOvl;
+   $('#delyes').onclick=function(){
+     hideOvl();
+     fetch(base+'delete?path='+encodeURIComponent(rel),{method:'DELETE'}).then(function(r){return r.json()}).then(function(j){
+       if(j&&j.error)throw new Error(j.error);
+       load();
+     }).catch(function(e){showErr('Não foi possível apagar: '+(e.message||e))});
+   };
+ }
+ $('#mkdir').onclick=function(){
+   showOvl('<p>Nome da pasta nova:</p><input id="mkname" autocomplete="off">'+
+     '<div class="row2"><button class="btn" id="mkno" type="button">Cancelar</button>'+
+     '<button class="btn pri" id="mkyes" type="button">Criar</button></div>');
+   $('#mkname').focus();
+   $('#mkno').onclick=hideOvl;
+   $('#mkyes').onclick=function(){
+     var name=($('#mkname').value||'').trim();
+     if(!name)return;
+     hideOvl();
+     fetch(base+'mkdir?path='+encodeURIComponent(cur)+'&name='+encodeURIComponent(name),{method:'POST'}).then(function(r){return r.json()}).then(function(j){
+       if(j&&j.error)throw new Error(j.error);
+       load();
+     }).catch(function(e){showErr('Não foi possível criar a pasta: '+(e.message||e))});
+   };
+ };
+ $('#up').onclick=function(){$('#upf').click()};
+ $('#upf').onchange=function(){
+   var files=Array.prototype.slice.call($('#upf').files||[]);
+   if(!files.length)return;
+   Promise.all(files.map(function(f){
+     return fetch(base+'upload?path='+encodeURIComponent(cur)+'&name='+encodeURIComponent(f.name),{method:'POST',body:f})
+       .then(function(r){return r.json()}).then(function(j){if(j&&j.error)throw new Error(f.name+': '+j.error)});
+   })).then(load).catch(function(e){showErr('Falha no envio: '+(e.message||e));load()});
+   $('#upf').value='';
+ };
+ function go(rel){
+   cur=rel||'';
+   $('#q').value='';
+   try{history.replaceState(null,'',pathOf(cur))}catch(e){}
+   load();
+ }
+ function load(){
+   $('#err').classList.add('hidden');
+   fetch(base+'list?path='+encodeURIComponent(cur)).then(function(r){
+     if(!r.ok)throw new Error('status '+r.status);
+     return r.json();
+   }).then(function(j){
+     if(j.error)throw new Error(j.error);
+     data=j.entries||[];
+     cur=j.path||'';
+     $('#dlfolder').href=base+'download?path='+encodeURIComponent(cur);
+     render();
+   }).catch(function(){
+     data=[];render();
+     $('#err').textContent='Não foi possível abrir esta pasta.';
+     $('#err').classList.remove('hidden');
+   });
+ }
+ $('#q').oninput=render;
+ $('#copy').onclick=function(){
+   var url=location.origin+location.pathname+(cur?'?path='+encodeURIComponent(cur):'');
+   function done(){var b=$('#copy'),o=b.textContent;b.textContent='Copiado!';setTimeout(function(){b.textContent=o},1400)}
+   if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(url).then(done,done);
+   else window.prompt('Copie o link:',url);
+ };
+ var initial='';
+ try{initial=new URLSearchParams(location.search).get('path')||''}catch(e){}
+ cur=initial;
+ load();
+})();
+</script></body></html>`;
+
 const BAR_HTML = `<!doctype html><html lang="pt-br"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sploit Forge</title>
 <style>
 :root{--bg:#080b14;--card:#111827;--line:#1c2840;--tx:#e6edf7;--mu:#9fb3cd;--blue:#7dd3fc}
@@ -638,6 +905,102 @@ const srv = http.createServer(async (req, res) => {
   // app simples "Sploit Force": lista de PCs online (ver HUB_HTML acima)
   if (u.pathname === '/hub' || u.pathname === '/hub/') return send('text/html; charset=utf-8', HUB_HTML);
   if (u.pathname === '/bar') return send('text/html; charset=utf-8', BAR_HTML);
+  // --- Portal de Arquivos público (/portal/<token>/...) ---
+  // Bloco PRÓPRIO, nunca dentro do /api/*: a única credencial aqui é o token
+  // da URL, comparado só com PORTAL_TOKEN. Um link do Portal não abre rota
+  // administrativa (e o Bearer FORGE_TOKEN não abre o Portal). Desligado
+  // (faltou PORTAL_ROOT/PORTAL_TOKEN) => 404 igual a caminho inexistente.
+  if (u.pathname.startsWith('/portal/')) {
+    if (!PORTAL_ON) return send('text/plain', 'not found', 404);
+    const pm = u.pathname.match(/^\/portal\/([^/]+)(\/.*)?$/);
+    let urlToken = pm ? pm[1] : '';
+    try { urlToken = decodeURIComponent(urlToken); } catch {}
+    if (!pm || !portalOk(urlToken)) return send('text/plain', 'not found', 404);
+    const action = pm[2] || '/';
+    portalLog(req, action + (u.search || ''));
+    if (action === '/' || action === '') return send('text/html; charset=utf-8', PORTAL_HTML);
+    const rel = u.searchParams.get('path') || '';
+    if (action === '/list' && req.method === 'GET') {
+      const t = portalPath(rel);
+      if (!t) return send('application/json', '{"error":"não encontrado"}', 404);
+      try {
+        const entries = fs.readdirSync(t.real, { withFileTypes: true }).map(e => {
+          let size = 0, modified = null, dir = e.isDirectory();
+          try {
+            const st = fs.statSync(path.join(t.real, e.name));
+            dir = st.isDirectory();
+            size = st.isFile() ? st.size : 0;
+            modified = st.mtimeMs;
+          } catch {}
+          return { name: e.name, dir, size, modified };
+        }).sort((a, b) => (Number(b.dir) - Number(a.dir)) || a.name.localeCompare(b.name));
+        return send('application/json', JSON.stringify({ ok: true, path: t.rel, entries }));
+      } catch (e) { return send('application/json', '{"error":"não foi possível listar"}', 400); }
+    }
+    if (action === '/download' && req.method === 'GET') {
+      const t = portalPath(rel);
+      if (!t) return send('text/plain', 'não encontrado', 404);
+      let st; try { st = fs.statSync(t.real) } catch { return send('text/plain', 'não encontrado', 404) }
+      if (st.isFile()) {
+        const name = encodeURIComponent(path.basename(t.real));
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': `attachment; filename="${name}"; filename*=UTF-8''${name}`,
+          'Content-Length': st.size,
+        });
+        const rs = fs.createReadStream(t.real);
+        rs.on('error', () => { try { res.destroy() } catch {} });
+        return rs.pipe(res);
+      }
+      if (st.isDirectory()) {
+        const name = encodeURIComponent(path.basename(t.real) + '.tar.gz');
+        res.writeHead(200, {
+          'Content-Type': 'application/gzip',
+          'Content-Disposition': `attachment; filename="${name}"; filename*=UTF-8''${name}`,
+        });
+        const tar = spawn('tar', ['czf', '-', '-C', path.dirname(t.real), path.basename(t.real)]);
+        tar.on('error', () => { try { res.destroy() } catch {} });
+        tar.stdout.pipe(res);
+        return;
+      }
+      return send('text/plain', 'tipo não suportado', 400);
+    }
+    if (action === '/upload' && req.method === 'POST') {
+      const name = path.basename(String(u.searchParams.get('name') || '').trim()).slice(0, 200);
+      if (!name || name === '.' || name === '..') return send('application/json', '{"error":"nome inválido"}', 400);
+      const t = portalNewPath(rel, name);
+      if (!t) return send('application/json', '{"error":"pasta de destino inválida"}', 400);
+      const ws = fs.createWriteStream(t.real);
+      req.pipe(ws);
+      ws.on('finish', () => send('application/json', JSON.stringify({ ok: true, path: t.rel })));
+      ws.on('error', () => send('application/json', '{"error":"falha ao salvar"}', 500));
+      req.on('error', () => { try { ws.destroy() } catch {} });
+      return;
+    }
+    if (action === '/mkdir' && req.method === 'POST') {
+      const name = String(u.searchParams.get('name') || '').trim().slice(0, 200);
+      const t = portalNewPath(rel, name);
+      if (!t) return send('application/json', '{"error":"nome ou pasta inválidos"}', 400);
+      try {
+        fs.mkdirSync(t.real);
+        return send('application/json', JSON.stringify({ ok: true, path: t.rel }));
+      } catch (e) {
+        if (e && e.code === 'EEXIST') return send('application/json', '{"error":"já existe uma pasta ou arquivo com esse nome"}', 409);
+        return send('application/json', '{"error":"não foi possível criar a pasta"}', 500);
+      }
+    }
+    if (action === '/delete' && req.method === 'DELETE') {
+      const t = portalPath(rel);
+      if (!t || t.rel === '') return send('application/json', '{"error":"não encontrado"}', 404);
+      let st; try { st = fs.statSync(t.real) } catch { return send('application/json', '{"error":"não encontrado"}', 404) }
+      if (!st.isFile()) return send('application/json', '{"error":"só é possível apagar arquivo, não pasta"}', 400);
+      try {
+        fs.unlinkSync(t.real);
+        return send('application/json', '{"ok":true}');
+      } catch (e) { return send('application/json', '{"error":"não foi possível apagar"}', 500) }
+    }
+    return send('text/plain', 'not found', 404);
+  }
   if (u.pathname === '/manifest.webmanifest') return send('application/manifest+json', MANIFEST);
   if (u.pathname === '/sw.js') return send('text/javascript', SW);
   // iOS não lê o ícone do manifest.json pra "Adicionar à Tela de Início" --
