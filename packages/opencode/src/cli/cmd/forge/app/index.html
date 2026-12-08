@@ -274,6 +274,26 @@ body.with-nav #nav{display:flex}
 /* ---------- pareamento ---------- */
 #qrbox{display:flex;justify-content:center;margin:4px 0;background:#fff;border-radius:12px;padding:14px;border:1px solid var(--blue);box-shadow:0 0 0 1px #3ef0d833,0 0 24px #3ef0d84d}
 #qrbox svg{width:180px;height:180px}
+
+/* ---------- gaveta lateral do terminal (menu hambúrguer) ---------- */
+#drawer{position:fixed;inset:0;z-index:70;display:none}
+#drawer.on{display:block}
+#drawer .dscrim{position:absolute;inset:0;background:#000a;animation:dfade .2s ease}
+@keyframes dfade{from{opacity:0}to{opacity:1}}
+#drawer .dpanel{position:absolute;left:0;top:0;bottom:0;width:min(86vw,340px);background:var(--panel);border-right:1px solid var(--ln);padding:max(16px,env(safe-area-inset-top)) 14px calc(16px + env(safe-area-inset-bottom));overflow-y:auto;box-shadow:12px 0 40px #0008;display:flex;flex-direction:column;gap:2px;animation:dslide .22s cubic-bezier(.2,.8,.2,1)}
+@keyframes dslide{from{transform:translateX(-100%)}to{transform:none}}
+.dhead{display:flex;align-items:center;gap:10px;padding:4px 4px 12px;border-bottom:1px solid var(--ln);margin-bottom:4px}
+.dhead .bitpwa{width:26px;height:26px}
+.dlbl{font:11px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--mu);margin:14px 4px 5px}
+.ditem{display:flex;flex-direction:column;align-items:flex-start;gap:1px;width:100%;text-align:left;background:transparent;border-color:transparent;padding:9px 10px;border-radius:10px}
+.ditem:hover{background:#0d1320}
+.ditem b{font-size:13px;display:flex;align-items:center;gap:6px}
+.ditem small{color:var(--mu);font-size:11px}
+.ditem .dd{width:7px;height:7px;border-radius:50%;background:#4a5568;display:inline-block}
+.ditem .dd.on{background:var(--ok);box-shadow:0 0 6px #2dd4a580}
+.drow{display:flex;gap:6px;padding:0 2px}
+.drow button{flex:1;padding:8px 0;font-size:12px;border-radius:9px}
+.dmu{color:var(--mu);font-size:12px;padding:2px 4px;white-space:pre-wrap}
 </style>
 </head>
 <body>
@@ -419,7 +439,7 @@ body.with-nav #nav{display:flex}
 </div>
 
 <div class="screen" id="term">
-  <div class="tbar"><button id="back">‹ sair</button><b id="tname"></b><span class="tag" id="tmode"></span></div>
+  <div class="tbar"><button id="termmenu" title="menu do app">☰</button><b id="tname"></b><span class="tag" id="tmode"></span><button id="back" title="sair do terminal">‹</button></div>
   <div class="tabs" id="tabs"><button data-t="xt" class="on">terminal</button><button data-t="pv">preview</button><button data-t="sc">tela</button></div>
   <div id="xt"></div>
   <div class="pane" id="pv">
@@ -454,6 +474,7 @@ body.with-nav #nav{display:flex}
 </div>
 
 <div id="sheet" onclick="if(event.target===this)onSheetClose()"><div></div></div>
+<div id="drawer"><div class="dscrim" onclick="closeDrawer()"></div><aside class="dpanel" id="dpanel"></aside></div>
 <div id="dropdock"></div>
 <script src="/vendor/xterm.min.js"></script>
 <script src="/vendor/xterm-addon-fit.min.js"></script>
@@ -1386,14 +1407,16 @@ function switchDevice(m){
   renderPcBar(KNOWN_DEVICES);
 }
 async function init(){
-  let ps;
+  let ps,deep=DEEP_LINK_VIEW;
   try{ps=(await api('/api/projects')).map(e=>({...e,name:e.name,path:e.path}))}
   catch(e){if(e===401){show('login');return}DEMO=true;$('#mode').textContent='● demo';ps=DEMO_P}
   start(ps);
-  api('/api/all-projects').then(all=>{
+  try{
+    const all=await api('/api/all-projects');
     PRJ_ALL=all.map(e=>({...e,name:e.alias,path:e.directory}));
     renderPrjDevices();renderList(applyPrjFilter(PRJ_ALL));renderCentralProjects();
-  }).catch(()=>{});
+  }catch{}
+  maybeOpenTerminalHome(deep);
 }
 function start(ps){
   show('home');boot();PRJ_ALL=ps;renderPrjDevices();renderList(applyPrjFilter(ps));renderCentralProjects();document.body.classList.add('stats-loading');stats();refreshDevices();
@@ -1797,8 +1820,100 @@ wireMic($('#mic'),text=>{if(term)input(text)});
 wireMic($('#centralmic'),text=>{
   const i=$('#centralinput'),v=i.value.trim();i.value=v?v+' '+text:text;i.focus();
 });
+/* ---------- terminal como tela inicial (celular) + gaveta lateral ----------
+   A tela inicial no celular é o MESMO terminal real (xterm + WebSocket +
+   ConPTY/tmux) que já existe ao abrir ▶ opencode/claude/shell num projeto —
+   não é um chat estilizado. O hambúrguer abre a gaveta com o resto do app
+   (agentes = "com quem falar", dispositivos, projetos, pedidos, pareamento,
+   ajustes), reaproveitando a mesma resolução de projetos (PRJ_ALL, de
+   /api/all-projects) e o mesmo openTerm/connectTermWs. ---------- */
+let homeTermOpened=false;
+const isNarrow=()=>{try{return window.matchMedia('(max-width:899px)').matches}catch{return false}};
+const projBase=p=>String((p&&(p.path||p.directory))||'').split(/[\\/]/).filter(Boolean).pop()||'';
+function homeProject(){
+  const list=PRJ_ALL||[];if(!list.length)return null;
+  const pinned=String(localStorage.forge_project||'sploit').toLowerCase();
+  const hit=p=>{const n=String(p.name||'').toLowerCase(),b=projBase(p).toLowerCase();return n===pinned||b===pinned||(n&&n.startsWith(pinned))||(b&&b.startsWith(pinned))};
+  return list.find(p=>hit(p)&&(p.machine||'local')===devMachine)||list.find(hit)||list[0];
+}
+function projectForAgent(a){
+  if(!a)return null;const list=PRJ_ALL||[];const prj=String(a.project||'').toLowerCase();if(!prj)return null;
+  const mach=a.machineRaw||'local';
+  const hit=p=>{const n=String(p.name||'').toLowerCase(),b=projBase(p).toLowerCase();return n===prj||b===prj||(n&&n.startsWith(prj))||(b&&b.startsWith(prj))};
+  return list.find(p=>hit(p)&&(p.machine||'local')===mach)
+    ||list.find(p=>hit(p)&&mach==='local'&&(p.machine||'local')==='local')
+    ||list.find(hit)||null;
+}
+function maybeOpenTerminalHome(hadDeep){
+  if(homeTermOpened||hadDeep||!isNarrow())return;
+  const p=homeProject();if(!p)return;
+  homeTermOpened=true;openTerm(p,'continue');
+}
+function closeDrawer(){const d=$('#drawer');if(d)d.classList.remove('on')}
+function openDrawer(){
+  const panel=$('#dpanel');if(!panel)return;panel.replaceChildren();
+  const head=h('div','dhead');
+  const bit=h('div','bitpwa');bit.innerHTML='<span class="biteyes"><i></i><i></i></span>';
+  const brand=h('div','brand');brand.innerHTML='<b>Sploit-Forge</b>';
+  head.append(bit,brand);panel.append(head);
+  if(cur){
+    const remote=cur.machine&&cur.machine!=='local';
+    const dn=remote?(((KNOWN_DEVICES.find(d=>d.dnsName===cur.machine))||{}).hostname||cur.machine):'este PC';
+    panel.append(h('div','dmu','sessão: '+cur.name+' · '+dn));
+  }
+  // "com quem falar" -- agentes cadastrados (/api/agents); cada um aponta
+  // pra um projeto + máquina, resolvido com a MESMA lista cross-PC.
+  panel.append(h('div','dlbl','Quem falar'));
+  if(!AGENTS_LIST.length)panel.append(h('div','dmu','nenhum agente cadastrado — crie em Bots'));
+  AGENTS_LIST.forEach(a=>{
+    const p=projectForAgent(a);
+    const b=h('button','ditem'),line=h('b'),dd=h('span','dd '+(a.online?'on':''));
+    line.append(dd,document.createTextNode(a.name));b.append(line);
+    b.append(h('small',0,(a.project||'?')+' · '+(a.machine||'local')+(p?'':' · sem projeto na malha')));
+    b.onclick=()=>{if(!p){alert('projeto "'+(a.project||'')+'" não está na malha agora');return}closeDrawer();openTerm(p,'continue')};
+    panel.append(b);
+  });
+  // terminal do projeto atual/da malha -- mesmos 3 modos do menu de projeto
+  const pj=cur||homeProject();
+  if(pj){
+    panel.append(h('div','dlbl','Terminal — '+pj.name));
+    const row=h('div','drow');
+    [['opencode','continue'],['claude','claude'],['shell','shell']].forEach(([label,mode])=>{
+      const mb=h('button','',label);mb.onclick=()=>{closeDrawer();openTerm(pj,mode)};row.append(mb);
+    });
+    panel.append(row);
+  }
+  // dispositivos da malha -- toque abre o menu do device (renomear/atualizar/etc)
+  panel.append(h('div','dlbl','Dispositivos'));
+  const devs=KNOWN_DEVICES||[];
+  if(!devs.length)panel.append(h('div','dmu','nenhum PC conhecido ainda'));
+  devs.forEach(d=>{
+    const b=h('button','ditem'),line=h('b'),dd=h('span','dd '+(d.online?'on':''));
+    line.append(dd,document.createTextNode(d.hostname||d.dnsName));b.append(line);
+    b.append(h('small',0,(d.online?'online':'offline')+(d.pilot?' · piloto':' · bot')));
+    b.onclick=()=>{closeDrawer();openDeviceMenu(d)};
+    panel.append(b);
+  });
+  // resto do app
+  panel.append(h('div','dlbl','App'));
+  const navs=[
+    ['Central',()=>{closeDrawer();show('home')}],
+    ['Projetos',()=>{closeDrawer();show('projects');refresh()}],
+    ['Pedidos',()=>{closeDrawer();show('orders')}],
+    ['Pareamento',()=>{closeDrawer();show('devices');openPairing()}],
+    ['Ajustes',()=>{closeDrawer();show('settings')}],
+  ];
+  navs.forEach(([label,fn])=>{const b=h('button','ditem');b.append(h('b',0,label));b.onclick=fn;panel.append(b)});
+  $('#drawer').classList.add('on');
+}
+$('#termmenu').onclick=openDrawer;
 let termSeq=0;
 function openTerm(p,mode){
+  // trocar de sessão pela gaveta (agente/projeto/modo) reusa esta função --
+  // fecha a conexão e descarta o xterm anterior antes de montar o novo, senão
+  // cada troca deixaria um WebSocket aberto.
+  if(ws){ws.onclose=null;try{ws.close()}catch{}ws=null}
+  if(term){try{term.dispose()}catch{}term=null}
   show('term');cur=p;setTab('xt');$('#tname').textContent=p.name;$('#tmode').textContent=mode==='shell'?'SHELL':mode==='claude'||mode==='claude-new'?'CLAUDE':'OPENCODE';
   const isChat=mode!=='shell';
   // ditar faz sentido em qualquer conversa com IA (opencode/claude/novo) --
