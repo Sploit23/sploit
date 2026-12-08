@@ -11,6 +11,12 @@
 #
 #   curl -fsSL <esta-url> | sudo FORGE_HEADLESS=1 bash
 #
+# PC novo entrar no tailnet SOZINHO (sem navegador/QR), usando uma auth key
+# gerada pelo POST /api/invite de um piloto -- mesmo esquema do -AuthKey no
+# instalador do Windows:
+#
+#   curl -fsSL <esta-url> | sudo FORGE_AUTHKEY='tskey-auth-...' FORGE_HEADLESS=1 bash
+#
 # Roda como root de propósito (mesmo usuário que o serviço systemd vai usar) —
 # senão o opencode/claude acabam instalados no $HOME de um usuário e o
 # serviço (que roda como root) nunca acha os binários nem a pasta certa.
@@ -134,11 +140,30 @@ fi
 
 echo ""
 echo "==> Tailscale..."
-if ! tailscale status --json 2>/dev/null | grep -q '"BackendState":[[:space:]]*"Running"'; then
-  echo ""
-  echo "Escaneie o QR com o app do Tailscale no celular (mesma conta dos outros FORGE):"
-  echo ""
-  tailscale up --qr --accept-routes=false
+# Auth key opcional (gerada pelo /api/invite de um piloto): entra no tailnet
+# sem navegador/QR. Se não conectar (expirada/tailnet errado), cai no QR de
+# sempre -- nunca impede a instalação de terminar.
+TS_AUTHKEY="${FORGE_AUTHKEY:-${FORGE_AUTH_KEY:-}}"
+ts_running() { tailscale status --json 2>/dev/null | grep -q '"BackendState":[[:space:]]*"Running"'; }
+if ! ts_running; then
+  if [ -n "$TS_AUTHKEY" ]; then
+    echo "==> Entrando no tailnet com auth key (sem navegador)..."
+    tailscale up --authkey="$TS_AUTHKEY" --accept-routes=false || true
+    for _ in $(seq 1 20); do
+      ts_running && break || true
+      sleep 2
+    done
+  fi
+  if ! ts_running; then
+    echo ""
+    if [ -n "$TS_AUTHKEY" ]; then
+      echo "Auth key nao conectou -- caindo no login manual (QR):"
+    else
+      echo "Escaneie o QR com o app do Tailscale no celular (mesma conta dos outros FORGE):"
+    fi
+    echo ""
+    tailscale up --qr --accept-routes=false
+  fi
 fi
 
 # Tailscale SSH: shell de verdade neste PC a partir de QUALQUER outro

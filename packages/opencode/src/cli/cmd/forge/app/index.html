@@ -411,8 +411,8 @@ body.with-nav #nav{display:flex}
     <button class="go" id="copylink" style="width:100%;margin-top:12px">copiar link</button>
   </div>
   <div class="card" style="max-width:320px;margin:16px auto 0">
-    <div class="mu" style="margin-bottom:10px">PC novo entrando na malha</div>
-    <button class="go" id="invitebtn" style="width:100%">convidar PC novo (sem clicar no Tailscale)</button>
+    <div class="mu" style="margin-bottom:10px">PC novo / bot entrando na malha — Windows, Linux ou Mac, sem login no Tailscale</div>
+    <button class="go" id="invitebtn" style="width:100%">convidar bot (sem login)</button>
     <div class="mu" id="invitestatus" style="margin-top:8px"></div>
   </div>
   <div class="mu" style="text-align:center;margin-top:16px">gerenciar/renomear dispositivos já conhecidos é na Central -- segura o chip dele.</div>
@@ -1689,36 +1689,49 @@ function openPairing(){
     catch{$('#copylink').textContent='selecione e copie manualmente'}
     setTimeout(()=>$('#copylink').textContent='copiar link',2000);
   };
-  $('#invitebtn').onclick=inviteNewPc;
+  $('#invitebtn').onclick=()=>inviteNewPc({mode:'bot'});
 }
-// Um clique gera a auth key de uso único no coordenador (POST /api/invite) e
-// mostra o comando de instalação pronto pra colar no PC novo -- o instalador
-// entra no tailnet sozinho com -AuthKey, sem link/QR. Se TAILSCALE_API_KEY não
-// estiver configurada, o próprio servidor devolve o comando manual de sempre.
-async function inviteNewPc(){
+// Um clique gera (ou reaproveita) a chave de BOT no piloto (POST /api/invite) e
+// mostra os comandos prontos pra colar -- Windows e Linux/Mac. O bot entra no
+// tailnet sozinho (-AuthKey / FORGE_AUTHKEY) já em modo headless, sem
+// navegador/QR e sem MCP. A chave do bot é reutilizável e fica salva no
+// piloto, então é o mesmo "link" pra vários PCs. Sem TAILSCALE_API_KEY, o
+// servidor devolve o comando manual de sempre.
+async function inviteNewPc(opts){
+  opts=opts||{};
   const btn=$('#invitebtn'), st=$('#invitestatus');
+  const orig=btn.textContent;
   btn.disabled=true; btn.textContent='gerando convite…'; st.textContent='';
   let r;
   try{
-    const res=await fetch('/api/invite',{method:'POST',headers:{Authorization:'Bearer '+TOKEN,'Content-Type':'application/json'},body:'{}'});
+    const res=await fetch('/api/invite',{method:'POST',headers:{Authorization:'Bearer '+TOKEN,'Content-Type':'application/json'},body:JSON.stringify({mode:opts.mode||'bot',fresh:!!opts.fresh})});
     r=await res.json();
     if(!res.ok&&!r.installCommand) throw new Error(r.error||('HTTP '+res.status));
   }
-  catch(e){ btn.disabled=false; btn.textContent='convidar PC novo (sem clicar no Tailscale)'; st.textContent='falhou: '+(e.message||e); return }
-  btn.disabled=false; btn.textContent='convidar outro PC (gera outra chave)';
-  const cmd=r.installCommand||'';
-  const nodes=[h('b',0,r.configured&&r.authKey?'Convite pronto (uso único)':'Sem TAILSCALE_API_KEY')];
+  catch(e){ btn.disabled=false; btn.textContent=orig; st.textContent='falhou: '+(e.message||e); return }
+  btn.disabled=false; btn.textContent='convidar outro PC';
+  const isBot=(r.mode||'bot')==='bot';
+  const nodes=[h('b',0,isBot?'Bot — link único (sem login)':'Piloto — convite de uso único')];
   if(r.error||r.warning) nodes.push(h('div','mu',r.error||r.warning));
-  if(r.expiresAt) nodes.push(h('div','mu','chave válida até '+new Date(r.expiresAt).toLocaleString('pt-BR')));
-  nodes.push(h('div','mu',r.authKey?'Rode este comando no PC novo (PowerShell como admin):':'Comando manual de sempre (abre navegador/QR no PC novo):'));
-  const ta=h('textarea'); ta.value=cmd; ta.readOnly=true; ta.rows=4;
-  ta.style.width='100%'; ta.style.fontFamily='monospace'; ta.style.fontSize='12px';
-  nodes.push(ta);
-  const cp=mk('copiar comando',async()=>{try{await navigator.clipboard.writeText(cmd);cp.textContent='✓ copiado'}catch{ta.focus();ta.select()}},'go');
-  nodes.push(cp);
-  if(r.authKey&&r.headlessCommand){
-    const cb=mk('copiar versão bot (-Headless)',async()=>{try{await navigator.clipboard.writeText(r.headlessCommand);cb.textContent='✓ copiado'}catch{}});
-    nodes.push(cb);
+  if(r.expiresAt) nodes.push(h('div','mu','válido até '+new Date(r.expiresAt).toLocaleString('pt-BR')+(isBot?(r.reusable?' · serve vários PCs':''):' · uso único')));
+  const addCmd=(label,cmd,go)=>{
+    if(!cmd)return;
+    nodes.push(h('div','mu',label));
+    const ta=h('textarea');ta.value=cmd;ta.readOnly=true;ta.rows=3;
+    ta.style.width='100%';ta.style.fontFamily='monospace';ta.style.fontSize='12px';
+    nodes.push(ta);
+    const cp=mk('copiar',async()=>{try{await navigator.clipboard.writeText(cmd);cp.textContent='✓ copiado'}catch{ta.focus();ta.select()}},go?'go':'');
+    nodes.push(cp);
+  };
+  if(isBot){
+    addCmd('Windows — PowerShell como admin:',r.installCommand,'go');
+    addCmd('Linux / Mac — terminal:',r.linuxCommand,'go');
+    nodes.push(mk('regenerar link do bot',()=>inviteNewPc({mode:'bot',fresh:true})));
+    nodes.push(mk('convidar como piloto (uso único)',()=>inviteNewPc({mode:'pilot'})));
+  }else{
+    addCmd('Windows — PowerShell como admin (piloto):',r.installCommand,'go');
+    addCmd('Linux / Mac — terminal (piloto):',r.linuxCommand,'go');
+    nodes.push(mk('voltar pro link de bot',()=>inviteNewPc({mode:'bot',fresh:true})));
   }
   nodes.push(mk('fechar',closeSheet));
   sheet(...nodes);

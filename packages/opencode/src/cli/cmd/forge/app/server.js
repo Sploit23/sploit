@@ -117,6 +117,16 @@ const TS_TAILNET = process.env.TAILSCALE_TAILNET || '-';
 const TS_AUTHKEY_EXPIRY = Math.max(60, Math.min(7776000, parseInt(process.env.TAILSCALE_AUTHKEY_EXPIRY, 10) || 3600));
 const TS_AUTHKEY_TAGS = (process.env.TAILSCALE_AUTHKEY_TAGS || '').split(',').map(s => s.trim()).filter(Boolean);
 const INSTALLER_URL = 'https://github.com/Sploit23/sploit/raw/refs/heads/dev/packages/opencode/src/cli/cmd/forge/app/win-native-install.ps1';
+const BOOTSTRAP_URL = 'https://github.com/Sploit23/sploit/raw/refs/heads/dev/packages/opencode/src/cli/cmd/forge/app/bootstrap.sh';
+// Convite de BOT: chave reutilizável (um único ingresso serve vários PCs) e de
+// validade longa. O Tailscale limita auth key a no máximo 90 dias (não existe
+// "para sempre" na API); como bot não tem MCP nem controla nada -- só obedece
+// piloto -- reaproveitar esse ingresso é seguro. Fica salva em disco (0600)
+// pra reexibir o MESMO comando nos convites seguintes, em vez de sumir.
+const TS_BOT_KEY_FILE = path.join(__dirname, 'bot-join.json');
+const TS_BOT_KEY_EXPIRY = Math.max(3600, Math.min(7776000, parseInt(process.env.TAILSCALE_BOT_KEY_EXPIRY, 10) || 7776000));
+const loadBotKey = () => { try { return JSON.parse(fs.readFileSync(TS_BOT_KEY_FILE, 'utf8')) } catch { return null } };
+const saveBotKey = k => { try { fs.writeFileSync(TS_BOT_KEY_FILE, JSON.stringify(k), { mode: 0o600 }); try { fs.chmodSync(TS_BOT_KEY_FILE, 0o600) } catch {} } catch {} };
 // --- Portal de Arquivos público (compartilhar UMA pasta real do disco) ---
 // Ativação só por .env desta máquina, igual FMM_ENGINE_DIR. Serve gente de
 // FORA da malha Tailscale, só pelo link: o token viaja na própria URL
@@ -1816,81 +1826,101 @@ const srv = http.createServer(async (req, res) => {
       catch { return send('text/plain', '(nenhum log ainda)') }
     }
     if (u.pathname === '/api/invite' && req.method === 'POST') {
-      // Gera uma auth key de uso único (reusable:false) pro PC novo entrar no
-      // tailnet sem navegador/QR, e devolve o comando de instalação PRONTO, já
-      // com -AuthKey. Sem TAILSCALE_API_KEY no .env deste PC, cai no link
-      // manual de sempre (não quebra nada pra quem não configurou).
-      // Doc: POST https://api.tailscale.com/api/v2/tailnet/{tailnet}/keys,
-      // Basic auth com a API access key (senha vazia), body com
-      // capabilities.devices.create + expirySeconds.
+      // Convite de PC novo direto no tailnet, sem navegador/QR. Dois modos:
+      //  - "bot" (padrão): chave REUTILIZÁVEL, preauthorized, válida até 90
+      //    dias. Como bot não tem MCP nem controla nada (só obedece piloto),
+      //    um único ingresso reaproveitado em vários PCs é seguro. A chave
+      //    fica em bot-join.json (0600) e é reexibida nos convites seguintes,
+      //    então o "link do bot" não muda toda hora.
+      //  - "pilot": chave de uso único, 1h -- como antes, pra um PC que também
+      //    vai virar piloto (esse sim tem poder).
+      // Sem TAILSCALE_API_KEY no .env deste piloto, cai no comando manual.
+      // Doc: POST https://api.tailscale.com/api/v2/tailnet/{tailnet}/keys.
+      const b = await readBody(req).catch(() => ({}));
+      const mode = b.mode === 'pilot' ? 'pilot' : 'bot';
+      const fresh = b.fresh === true; // "regenerar": ignora a chave salva
       const bust = Date.now();
       const installer = INSTALLER_URL + '?v=' + bust;
+      const bootstrap = BOOTSTRAP_URL + '?v=' + bust;
       const psBoot = 'Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; ';
-      const manualCmd = psBoot + 'irm ' + installer + ' | iex';
-      const manualHeadless = psBoot + '& ([scriptblock]::Create((irm ' + installer + '))) -Headless';
+      const single = s => "'" + String(s).replace(/'/g, "''") + "'";
+      const winCmd = (key, headless) => key
+        ? 'irm ' + installer + ' -OutFile "$env:TEMP\\forge-install.ps1"; & "$env:TEMP\\forge-install.ps1" -AuthKey ' + single(key) + (headless ? ' -Headless' : '')
+        : headless
+          ? psBoot + '& ([scriptblock]::Create((irm ' + installer + '))) -Headless'
+          : psBoot + 'irm ' + installer + ' | iex';
+      const linuxCmd = (key, headless) => key
+        ? 'curl -fsSL ' + bootstrap + ' | sudo FORGE_AUTHKEY=' + single(key) + (headless ? ' FORGE_HEADLESS=1 bash' : ' bash')
+        : 'curl -fsSL ' + bootstrap + (headless ? ' | sudo FORGE_HEADLESS=1 bash' : ' | sudo bash');
+      const manual = {
+        ok: true,
+        configured: !!TS_API_KEY,
+        mode,
+        authKey: null,
+        installCommand: winCmd(null, true),
+        headlessCommand: winCmd(null, true),
+        linuxCommand: linuxCmd(null, true),
+        installerUrl: installer,
+      };
       if (!TS_API_KEY) {
-        return J({
-          ok: true,
+        return J(Object.assign({}, manual, {
           configured: false,
-          warning: 'TAILSCALE_API_KEY não configurada nesta máquina -- gerando link manual de sempre (abrir navegador/QR). Configure TAILSCALE_API_KEY no .env do SploitForge pra o PC novo entrar sem nenhum clique.',
-          authKey: null,
-          installCommand: manualCmd,
-          headlessCommand: manualHeadless,
-          installerUrl: installer,
-        });
+          warning: 'TAILSCALE_API_KEY não configurada nesta máquina -- o PC novo vai precisar do login/QR manual. Configure TAILSCALE_API_KEY no .env deste piloto pra entrar sem nenhum clique.',
+        }));
       }
-      try {
-        const body = {
-          capabilities: { devices: { create: { reusable: false, ephemeral: false, preauthorized: true } } },
-          expirySeconds: TS_AUTHKEY_EXPIRY,
-          description: 'forge-invite',
-        };
-        if (TS_AUTHKEY_TAGS.length) body.capabilities.devices.create.tags = TS_AUTHKEY_TAGS;
-        const r = await fetch('https://api.tailscale.com/api/v2/tailnet/' + encodeURIComponent(TS_TAILNET) + '/keys', {
-          method: 'POST',
-          headers: {
-            Authorization: 'Basic ' + Buffer.from(TS_API_KEY + ':').toString('base64'),
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(15000),
-        });
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok || !j.key) {
-          return J({
-            ok: false,
+      // Bot: reaproveita a chave salva enquanto ainda tiver folga (>= 7 dias).
+      let saved = mode === 'bot' && !fresh ? loadBotKey() : null;
+      if (saved && (!saved.key || !saved.expiresAt || (Date.parse(saved.expiresAt) - Date.now()) < 7 * 864e5)) saved = null;
+      if (!saved) {
+        try {
+          const create = { reusable: mode === 'bot', ephemeral: false, preauthorized: true };
+          if (TS_AUTHKEY_TAGS.length) create.tags = TS_AUTHKEY_TAGS;
+          const body = {
+            capabilities: { devices: { create } },
+            expirySeconds: mode === 'bot' ? TS_BOT_KEY_EXPIRY : TS_AUTHKEY_EXPIRY,
+            description: mode === 'bot' ? 'forge-bot' : 'forge-pilot',
+          };
+          const r = await fetch('https://api.tailscale.com/api/v2/tailnet/' + encodeURIComponent(TS_TAILNET) + '/keys', {
+            method: 'POST',
+            headers: {
+              Authorization: 'Basic ' + Buffer.from(TS_API_KEY + ':').toString('base64'),
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(15000),
+          });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok || !j.key) {
+            return J(Object.assign({}, manual, {
+              configured: true,
+              error: 'Tailscale recusou gerar a auth key (' + r.status + '): ' + (j.message || j.error || 'sem detalhe') + '. Caindo no link manual de sempre.',
+            }), 502);
+          }
+          saved = { key: j.key, expiresAt: j.expires || null, reusable: mode === 'bot', mode, createdAt: Date.now() };
+          if (mode === 'bot') saveBotKey(saved);
+        } catch (e) {
+          return J(Object.assign({}, manual, {
             configured: true,
-            error: 'Tailscale recusou gerar a auth key (' + r.status + '): ' + (j.message || j.error || 'sem detalhe') + '. Caindo no link manual de sempre.',
-            authKey: null,
-            installCommand: manualCmd,
-            headlessCommand: manualHeadless,
-            installerUrl: installer,
-          }, 502);
+            error: 'Falha falando com a API do Tailscale: ' + String(e.message || e).slice(0, 200) + '. Caindo no link manual de sempre.',
+          }), 502);
         }
-        const q = "'" + String(j.key).replace(/'/g, "''") + "'";
-        const autoCmd = psBoot + '& ([scriptblock]::Create((irm ' + installer + '))) -AuthKey ' + q;
-        const autoHeadless = psBoot + '& ([scriptblock]::Create((irm ' + installer + '))) -AuthKey ' + q + ' -Headless';
-        return J({
-          ok: true,
-          configured: true,
-          authKey: j.key,
-          expiresAt: j.expires || null,
-          expirySeconds: TS_AUTHKEY_EXPIRY,
-          installCommand: autoCmd,
-          headlessCommand: autoHeadless,
-          installerUrl: installer,
-        });
-      } catch (e) {
-        return J({
-          ok: false,
-          configured: true,
-          error: 'Falha falando com a API do Tailscale: ' + String(e.message || e).slice(0, 200) + '. Caindo no link manual de sempre.',
-          authKey: null,
-          installCommand: manualCmd,
-          headlessCommand: manualHeadless,
-          installerUrl: installer,
-        }, 502);
       }
+      const headless = mode === 'bot';
+      return J({
+        ok: true,
+        configured: true,
+        mode,
+        reusable: mode === 'bot',
+        authKey: saved.key,
+        expiresAt: saved.expiresAt,
+        expirySeconds: mode === 'bot' ? TS_BOT_KEY_EXPIRY : TS_AUTHKEY_EXPIRY,
+        installCommand: winCmd(saved.key, headless),
+        headlessCommand: winCmd(saved.key, true),
+        pilotCommand: winCmd(saved.key, false),
+        linuxCommand: linuxCmd(saved.key, headless),
+        linuxPilotCommand: linuxCmd(saved.key, false),
+        installerUrl: installer,
+      });
     }
     // pedidos em linguagem natural pro piloto operar a malha (ver runTask).
     // GET é barato de propósito: o app do celular faz polling enquanto a

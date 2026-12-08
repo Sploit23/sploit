@@ -1,0 +1,11 @@
+# Estado de execução + segredos (nunca commitar)
+.env
+bot-join.json
+projects.json
+tasks.json
+known-devices.json
+device-name.txt
+coordinator-cli.txt
+agents.json
+*.log
+node_modules/
