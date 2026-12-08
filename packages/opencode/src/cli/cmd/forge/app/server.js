@@ -1938,6 +1938,7 @@ const srv = http.createServer(async (req, res) => {
         project,
         machine: String(b.machine || 'local').trim().slice(0, 64) || 'local',
         role: String(b.role || '').trim().slice(0, 160),
+        engine: String(b.engine || '').trim() === 'claude' ? 'claude' : 'opencode',
         tools: 'all',
         at: Date.now(),
       };
@@ -1968,6 +1969,7 @@ const srv = http.createServer(async (req, res) => {
       a.project = project;
       a.machine = String(b.machine != null && b.machine !== '' ? b.machine : a.machine || 'local').trim().slice(0, 64) || 'local';
       a.role = String(b.role != null ? b.role : a.role || '').trim().slice(0, 160);
+      if (b.engine != null) a.engine = String(b.engine).trim() === 'claude' ? 'claude' : 'opencode';
       try { saveAgents() } catch {}
       return J(agentView().find(x => x.name === a.name));
     }

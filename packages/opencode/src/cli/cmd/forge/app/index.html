@@ -189,6 +189,12 @@ body.main-pc #orders.on{height:calc(100dvh - 34px)}
 .mu{color:var(--mu);font-size:12px}
 #term.on{display:flex;flex-direction:column;height:100dvh;max-width:none;padding:env(safe-area-inset-top) 0 0}
 .tbar{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--ln);border-left:2px solid var(--blue);background:var(--panel)}
+.tlights{display:flex;gap:6px;flex:none}
+.tlights i{width:9px;height:9px;border-radius:50%;display:block}
+.tlights i:nth-child(1){background:#ff5f57}
+.tlights i:nth-child(2){background:#febc2e}
+.tlights i:nth-child(3){background:#28c840}
+@media (min-width:900px){.tlights{display:none}}
 .tbar b{color:var(--tx);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-weight:600}
 #xt{flex:1;min-height:0;padding:6px 6px 0}
 .keys{display:flex;gap:6px;overflow-x:auto;padding:8px 8px calc(8px + env(safe-area-inset-bottom));border-top:1px solid var(--ln);background:var(--panel);scrollbar-width:none}
@@ -439,7 +445,7 @@ body.with-nav #nav{display:flex}
 </div>
 
 <div class="screen" id="term">
-  <div class="tbar"><button id="termmenu" title="menu do app">☰</button><b id="tname"></b><span class="tag" id="tmode"></span><button id="back" title="sair do terminal">‹</button></div>
+  <div class="tbar"><span class="tlights"><i></i><i></i><i></i></span><button id="termmenu" title="menu do app">☰</button><b id="tname"></b><span class="tag" id="tmode"></span><button id="back" title="sair do terminal">‹</button></div>
   <div class="tabs" id="tabs"><button data-t="xt" class="on">terminal</button><button data-t="pv">preview</button><button data-t="sc">tela</button></div>
   <div id="xt"></div>
   <div class="pane" id="pv">
@@ -1280,40 +1286,53 @@ async function loadAgents(){
 function openAgentMenu(a){
   sheet(
     h('b',0,a.name),
-    h('div','mu',(a.project||'?')+' · '+(a.machine||'local')+(a.role?'\n'+a.role:'')),
+    h('div','mu',(a.project||'?')+' · '+(a.machine||'local')+' · '+(a.engine==='claude'?'claude':'opencode')+(a.role?'\n'+a.role:'')),
     mk('✎ renomear projeto responsável',()=>{closeSheet();openEditAgentSheet(a)}),
     mk('⌫ remover agente',()=>confirmDelAgent(a),'dg'),
     mk('cancelar',closeSheet)
   );
+}
+// toggle opencode/claude -- mesmo padrão visual do #centralroute (botões
+// .routebtn, o "on" marca o escolhido). Devolve {el, get()}.
+function engineToggle(initial){
+  const row=h('div','route');
+  const bo=h('button','routebtn'+(initial==='claude'?'':' on'),'opencode');
+  const bc=h('button','routebtn'+(initial==='claude'?' on':''),'claude');
+  bo.onclick=()=>{bo.classList.add('on');bc.classList.remove('on')};
+  bc.onclick=()=>{bc.classList.add('on');bo.classList.remove('on')};
+  row.append(bo,bc);
+  return {el:row,get:()=>bc.classList.contains('on')?'claude':'opencode'};
 }
 function openNewAgentSheet(){
   const n=h('input'),p=h('input'),r=h('input');
   n.placeholder='nome (ex: Nina)';
   p.placeholder='projeto responsável (ex: kiosk_natal)';
   r.placeholder='função (opcional)';
+  const eng=engineToggle('opencode');
   const go=mk('criar',()=>{
     const name=n.value.trim(),project=p.value.trim();
     if(!name||!project)return alert('nome e projeto são obrigatórios');
     go.textContent='criando…';go.disabled=true;
-    call('POST','/api/agents',{name,project,role:r.value.trim()})
+    call('POST','/api/agents',{name,project,role:r.value.trim(),engine:eng.get()})
       .then(()=>loadAgents()).then(()=>closeSheet())
       .catch(e=>{go.textContent='criar';go.disabled=false;alert(e.message||e)});
   },'go');
-  sheet(h('b',0,'novo agente'),n,p,r,go,mk('cancelar',closeSheet));
+  sheet(h('b',0,'novo agente'),n,p,r,h('div','mu','engine (quem responde quando você fala com ele)'),eng.el,go,mk('cancelar',closeSheet));
 }
 function openEditAgentSheet(a){
   const p=h('input');p.value=a.project||'';p.placeholder='projeto responsável';
   const m=h('input');m.value=a.machineRaw||'local';m.placeholder='máquina (local ou nome do PC)';
   const r=h('input');r.value=a.role||'';r.placeholder='função (opcional)';
+  const eng=engineToggle(a.engine);
   const go=mk('salvar',()=>{
     const project=p.value.trim();
     if(!project)return alert('projeto é obrigatório');
     go.textContent='salvando…';go.disabled=true;
-    call('PUT','/api/agents/'+encodeURIComponent(a.name),{project,machine:m.value.trim(),role:r.value.trim()})
+    call('PUT','/api/agents/'+encodeURIComponent(a.name),{project,machine:m.value.trim(),role:r.value.trim(),engine:eng.get()})
       .then(()=>loadAgents()).then(()=>closeSheet())
       .catch(e=>{go.textContent='salvar';go.disabled=false;alert(e.message||e)});
   },'go');
-  sheet(h('b',0,'editar '+a.name),h('div','mu','o nome do agente não muda aqui'),p,m,r,go,mk('cancelar',closeSheet));
+  sheet(h('b',0,'editar '+a.name),h('div','mu','o nome do agente não muda aqui'),p,m,r,h('div','mu','engine'),eng.el,go,mk('cancelar',closeSheet));
 }
 function confirmDelAgent(a){
   const go=mk('remover',()=>{
@@ -1867,10 +1886,11 @@ function openDrawer(){
   if(!AGENTS_LIST.length)panel.append(h('div','dmu','nenhum agente cadastrado — crie em Bots'));
   AGENTS_LIST.forEach(a=>{
     const p=projectForAgent(a);
+    const eng=a.engine==='claude'?'claude':'opencode';
     const b=h('button','ditem'),line=h('b'),dd=h('span','dd '+(a.online?'on':''));
-    line.append(dd,document.createTextNode(a.name));b.append(line);
+    line.append(dd,document.createTextNode(a.name),h('span','tag',eng));b.append(line);
     b.append(h('small',0,(a.project||'?')+' · '+(a.machine||'local')+(p?'':' · sem projeto na malha')));
-    b.onclick=()=>{if(!p){alert('projeto "'+(a.project||'')+'" não está na malha agora');return}closeDrawer();openTerm(p,'continue')};
+    b.onclick=()=>{if(!p){alert('projeto "'+(a.project||'')+'" não está na malha agora');return}closeDrawer();openTerm(p,eng==='claude'?'claude':'continue')};
     panel.append(b);
   });
   // terminal do projeto atual/da malha -- mesmos 3 modos do menu de projeto
