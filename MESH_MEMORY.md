@@ -54,6 +54,18 @@ malha (Sploit-Forge)").
 - Tailscale: apesar do console só oferecer validade de 1–90 **dias** pra auth key, a API aceita `expirySeconds` curto — testado de verdade em 02/12/2026 com `3600` (1h) e a chave voltou com `expires` exatamente 1h depois. Bom pra convite de uso único. Revogar chave: `DELETE /api/v2/tailnet/{tailnet}/keys/{id}` (id vem no POST, campo `id`).
 - Tailscale Funnel: `--set-path=/algo` NÃO isola por caminho dentro da MESMA porta — se já existir um `tailscale serve`/`funnel` mapeando `/` numa porta (ex: 443, pra malha inteira), rodar `tailscale funnel --https=443 --set-path=/algo ...` deixa TUDO naquela porta público junto (confirmado ao vivo, `tailscale funnel status` mostrava `/` e `/algo` os dois sob "Funnel on"). Pra expor só uma rota publicamente sem publicar o resto: usar uma **porta Funnel dedicada e separada** (ex: 8443) só pro recurso público, nunca adicionar path numa porta que já serve algo sensível. E: validar alcance público via WebFetch não é confiável pra IP no range 100.64.0.0/10 do Tailscale (shared address space reaproveitado por nuvem, dá falso positivo) — a validação que vale é um dispositivo real, de fora da malha, com o app do Tailscale DESLIGADO (dado móvel sozinho não prova nada — Tailscale funciona por cima de qualquer rede).
 
+- Forge (sploit) onboarding de BOT (08/12/2026): `POST /api/invite` por padrão
+  (modo `bot`) gera auth key **reutilizável** (`reusable:true`, `preauthorized`,
+  `expirySeconds` até 90d) só pra bots, salva em `app/bot-join.json` (`0600`,
+  gitignored) e reaproveita (mesmo link; `fresh:true` regenera). Devolve
+  `installCommand` Windows (`-AuthKey … -Headless`) e `linuxCommand` (`curl |
+  sudo FORGE_AUTHKEY=… FORGE_HEADLESS=1 bash`); `mode:'pilot'` mantém o convite
+  de uso único (1h). Bots não têm MCP (HEADLESS ⇒ `mcpCoordinator=null`), por
+  isso reusar o ingresso é seguro. `bootstrap.sh` passou a aceitar
+  `FORGE_AUTHKEY` (antes só QR). A chave só é gerada pelo piloto que tiver
+  `TAILSCALE_API_KEY` no `.env` — pra gerar de qualquer piloto, replicar essa
+  var em todos. `TAILSCALE_BOT_KEY_EXPIRY` ajusta a validade (máx 7776000s).
+
 ## Espelhamento de projetos nos pilotos
 
 - Todo projeto usado em operação deve existir **idêntico nos dois PCs pilotos** (Escritorio e Casa). O git remoto é a fonte da verdade; nenhum piloto é singular.
