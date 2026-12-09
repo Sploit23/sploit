@@ -72,6 +72,20 @@ malha (Sploit-Forge)").
   manter conectado sozinho. A bandeja é só UI, mas com unattended OFF é ela
   que sustenta o backend. Necessário pra qualquer bot/servidor Windows rodar
   sem bandeja e sobreviver a logoff.
+- Forge: o "link do bot" é **único pra malha inteira** — uma chave reutilizável
+  (90d) salva em `app/bot-join.json` em cada piloto. A partir do commit
+  `d3b930aad7` o `/api/invite` serve essa chave salva **mesmo SEM
+  `TAILSCALE_API_KEY`** (só GERAR/REGENERAR exige a key). Então pra um piloto
+  mostrar o MESMO link basta copiar `bot-join.json` pra
+  `C:\ProgramData\SploitForge\` dele (é lido a cada request, sem reiniciar).
+  Regenerar: fazer no piloto que tem a API key (hoje a Casa) e re-copiar o
+  arquivo pros outros. A Casa é a "emissora" canônica.
+- Bloqueio conhecido (09/12/2026): o auto-update do Forge estava com
+  `checagem falhou: fetch failed` (raw.githubusercontent.com inacessível/
+  timeout) em alguns PCs — por isso `server.js` de produção fica atrás do
+  `dev`. E o `run_command` remoto do Sploit-Forge falha (code 1, sem stdout),
+  então provisionar/ reiniciar serviço em outro piloto pela malha não dá;
+  tem que ser local enquanto isso não for corrigido.
 
 ## Espelhamento de projetos nos pilotos
 
