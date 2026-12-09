@@ -1862,15 +1862,18 @@ const srv = http.createServer(async (req, res) => {
         linuxCommand: linuxCmd(null, true),
         installerUrl: installer,
       };
-      if (!TS_API_KEY) {
+      // Chave do bot salva localmente (bot-join.json): servida MESMO SEM
+      // TAILSCALE_API_KEY, enquanto válida (>= 7 dias de folga). Assim o "link
+      // do bot" é o mesmo em toda a malha -- basta distribuir esse arquivo.
+      // Só GERAR/REGENERAR exige a API key (no piloto que emite).
+      let saved = mode === 'bot' && !fresh ? loadBotKey() : null;
+      if (saved && (!saved.key || !saved.expiresAt || (Date.parse(saved.expiresAt) - Date.now()) < 7 * 864e5)) saved = null;
+      if (!TS_API_KEY && !saved) {
         return J(Object.assign({}, manual, {
           configured: false,
           warning: 'TAILSCALE_API_KEY não configurada nesta máquina -- o PC novo vai precisar do login/QR manual. Configure TAILSCALE_API_KEY no .env deste piloto pra entrar sem nenhum clique.',
         }));
       }
-      // Bot: reaproveita a chave salva enquanto ainda tiver folga (>= 7 dias).
-      let saved = mode === 'bot' && !fresh ? loadBotKey() : null;
-      if (saved && (!saved.key || !saved.expiresAt || (Date.parse(saved.expiresAt) - Date.now()) < 7 * 864e5)) saved = null;
       if (!saved) {
         try {
           const create = { reusable: mode === 'bot', ephemeral: false, preauthorized: true };
