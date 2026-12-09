@@ -486,6 +486,47 @@ if (-not $st -or $st.BackendState -ne 'Running') {
     Write-Host "  Tailscale conectado: $((($st.Self.DNSName) -replace '\.$',''))"
 }
 
+# --- BOT: esconder a bandeja do Tailscale (some o avatar/conta do canto) ---
+# O que mostra "seu login no canto" é SÓ o app de bandeja (tailscale-ipn),
+# aberto pelo atalho em Startup de "todos os usuários" (Tailscale.lnk). Quem
+# mantém o túnel, o Serve e o Funnel é o SERVIÇO "Tailscale" -- ele continua
+# rodando sem a bandeja. Então em modo BOT tiramos a bandeja: nada no canto,
+# nenhuma conta visível pra quem usa a loja. Reversível (rodar o instalador
+# de novo, ou reinstalar o Tailscale, recria o atalho).
+if ($HEADLESS) {
+    Write-Host "==> Modo BOT: escondendo a bandeja do Tailscale (serviço continua)..."
+    # "Unattended" (Windows): o SERVIÇO mantém o nó no ar mesmo sem sessão/GUI
+    # logada. Sem isso o bot CAI quando o funcionário faz logoff -- e também era
+    # o motivo de o nó cair ao fechar a bandeja. Ligar ANTES de matar a bandeja.
+    if ($tailscaleExe) {
+        $uOut = & $tailscaleExe set --unattended 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0) { Write-Host "  unattended ligado (serviço segura o nó sem bandeja)." }
+        else { Write-Host "  AVISO: nao consegui ligar unattended: $($uOut.Trim())" }
+    }
+    Get-Process 'tailscale-ipn' -ErrorAction SilentlyContinue |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+    $startupAll = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Startup'
+    $tsLnk = Join-Path $startupAll 'Tailscale.lnk'
+    if (Test-Path $tsLnk) {
+        Rename-Item -LiteralPath $tsLnk -NewName 'Tailscale.lnk.disabled' -Force -ErrorAction SilentlyContinue
+        Write-Host "  bandeja removida da inicialização (Tailscale.lnk.disabled)."
+    }
+    foreach ($runKey in @(
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run',
+        'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'
+    )) {
+        $runItem = Get-ItemProperty -Path $runKey -ErrorAction SilentlyContinue
+        if ($runItem) {
+            foreach ($prop in $runItem.PSObject.Properties) {
+                if ($prop.Name -notlike 'PS*' -and "$($prop.Value)" -match 'Tailscale') {
+                    Remove-ItemProperty -Path $runKey -Name $prop.Name -Force -ErrorAction SilentlyContinue
+                    Write-Host "  removida entrada de inicialização: $($prop.Name)"
+                }
+            }
+        }
+    }
+}
+
 # Tailscale SSH (ver bootstrap.sh) não existe no Windows -- "The Tailscale
 # SSH server is not supported on windows" (testado na mão em 25/11). Não
 # tem gambiarra de código que resolva isso, é limitação da própria
