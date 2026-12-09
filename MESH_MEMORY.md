@@ -65,6 +65,13 @@ malha (Sploit-Forge)").
   `FORGE_AUTHKEY` (antes só QR). A chave só é gerada pelo piloto que tiver
   `TAILSCALE_API_KEY` no `.env` — pra gerar de qualquer piloto, replicar essa
   var em todos. `TAILSCALE_BOT_KEY_EXPIRY` ajusta a validade (máx 7776000s).
+- Windows/Tailscale: sem **Unattended Mode** o nó cai (`BackendState
+  NoState`, some o IP 100.x) quando a bandeja/GUI (`tailscale-ipn`) fecha OU
+  o usuário faz logoff — confirmado ao vivo (v1.104.2). `tailscale set
+  --unattended` (ou `up --unattended`) faz o SERVIÇO (`tailscaled`, sessão 0)
+  manter conectado sozinho. A bandeja é só UI, mas com unattended OFF é ela
+  que sustenta o backend. Necessário pra qualquer bot/servidor Windows rodar
+  sem bandeja e sobreviver a logoff.
 
 ## Espelhamento de projetos nos pilotos
 
