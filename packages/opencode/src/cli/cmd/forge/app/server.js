@@ -2711,6 +2711,21 @@ async function operatorPrompt(t) {
 // nesta mesma máquina antes de entrar aqui: sem a flag, o Claude só
 // responde "permissão negada" e para (não trava, mas também não executa
 // nada -- inútil pro Pedido de verdade fazer algo).
+// mata a ÁRVORE inteira do processo (powershell + opencode/claude por baixo
+// dele), não só o processo direto -- achado em 09/12 depois de 44 processos
+// `opencode` zumbis derrubarem a Casa de RAM (um vivo desde 30/11!). No
+// Windows, `child.kill()` do Node só sinaliza o processo IMEDIATO
+// (powershell.exe); o CLI de verdade, rodando como filho DELE, nunca recebe
+// nada e sobrevive órfão -- acontecia tanto no timeout quanto (por algum
+// motivo do próprio CLI, nunca isolado) às vezes até numa saída normal.
+// `taskkill /T` mata a árvore toda; chamado sempre, não só no timeout, como
+// rede de segurança -- taskkill numa árvore que já morreu sozinha só falha
+// em silêncio, sem custo.
+function killProcessTree(pid) {
+  if (!pid) return;
+  if (WIN) { try { execFile('taskkill', ['/PID', String(pid), '/T', '/F'], () => {}); } catch {} }
+  else { try { process.kill(pid, 'SIGKILL'); } catch {} }
+}
 function claudeHeadlessPrompt(directory, instruction, resumeId) {
   if (resumeId && !/^[\w-]+$/.test(resumeId)) return Promise.reject(new Error('sessionId inválido'));
   return new Promise((resolve, reject) => {
@@ -2723,10 +2738,11 @@ function claudeHeadlessPrompt(directory, instruction, resumeId) {
     let out = '', err = '';
     child.stdout.on('data', d => out += d);
     child.stderr.on('data', d => err += d);
-    const timer = setTimeout(() => { try { child.kill() } catch {} ; reject(new Error('claude headless: timeout (10min)')) }, 10 * 60 * 1000);
+    const timer = setTimeout(() => { killProcessTree(child.pid); reject(new Error('claude headless: timeout (10min)')) }, 10 * 60 * 1000);
     child.on('error', e => { clearTimeout(timer); reject(e) });
     child.on('exit', code => {
       clearTimeout(timer);
+      killProcessTree(child.pid);
       if (code !== 0) return reject(new Error('claude saiu com código ' + code + ': ' + err.slice(0, 300)));
       try {
         const j = JSON.parse(out);
@@ -2766,10 +2782,11 @@ function opencodeHeadlessPrompt(directory, instruction, resumeId) {
     let out = '', err = '';
     child.stdout.on('data', d => out += d);
     child.stderr.on('data', d => err += d);
-    const timer = setTimeout(() => { try { child.kill() } catch {} ; reject(new Error('opencode headless: timeout (10min)')) }, 10 * 60 * 1000);
+    const timer = setTimeout(() => { killProcessTree(child.pid); reject(new Error('opencode headless: timeout (10min)')) }, 10 * 60 * 1000);
     child.on('error', e => { clearTimeout(timer); reject(e) });
     child.on('exit', code => {
       clearTimeout(timer);
+      killProcessTree(child.pid);
       if (code !== 0) return reject(new Error('opencode saiu com código ' + code + ': ' + err.slice(0, 300)));
       // --format json devolve NDJSON (um evento por linha), não um objeto só
       // -- junta todo part de texto na ordem e pega o sessionID de qualquer
@@ -2801,10 +2818,11 @@ function openclawHeadlessPrompt(directory, instruction, agentId, sessionId) {
     let out = '', err = '';
     child.stdout.on('data', d => out += d);
     child.stderr.on('data', d => err += d);
-    const timer = setTimeout(() => { try { child.kill() } catch {} ; reject(new Error('openclaw headless: timeout (10min)')) }, 10 * 60 * 1000);
+    const timer = setTimeout(() => { killProcessTree(child.pid); reject(new Error('openclaw headless: timeout (10min)')) }, 10 * 60 * 1000);
     child.on('error', e => { clearTimeout(timer); try { fs.unlinkSync(file) } catch {} ; reject(e) });
     child.on('exit', code => {
       clearTimeout(timer);
+      killProcessTree(child.pid);
       try { fs.unlinkSync(file) } catch {}
       if (code !== 0) return reject(new Error('openclaw saiu com código ' + code + ': ' + err.slice(0, 300)));
       try {
