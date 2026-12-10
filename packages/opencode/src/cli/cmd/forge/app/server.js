@@ -1037,10 +1037,16 @@ const srv = http.createServer(async (req, res) => {
     const dnsName = String(b.dnsName || '').trim().slice(0, 253);
     const token = String(b.token || '').trim();
     const lanIp = String(b.lanIp || '').trim().slice(0, 64);
-    if (!hostname || !dnsName || token.length < 16) return send('application/json', '{"error":"dados inválidos"}', 400);
-    const old = KNOWN.find(d => d.dnsName === dnsName);
+    const relay = b.relay === true;
+    // bot sem Tailscale (ver startRelayClient/relayThroughBot abaixo) não tem
+    // dnsName -- chega aqui só pra deixar o próprio token conhecido antes de
+    // abrir o canal /ws de tunelamento. Chave passa a ser hostname (não dá
+    // pra deduplicar por dnsName vazio entre vários bots assim).
+    if (!hostname || (!relay && !dnsName) || token.length < 16) return send('application/json', '{"error":"dados inválidos"}', 400);
+    const dedupe = d => relay ? d.hostname === hostname && d.relay : d.dnsName === dnsName;
+    const old = KNOWN.find(dedupe);
     const isNew = !old;
-    KNOWN = [...KNOWN.filter(d => d.dnsName !== dnsName), { hostname, dnsName, token, lanIp: lanIp || old?.lanIp || '', pilot: b.pilot === true || old?.pilot === true, announcedAt: Date.now() }];
+    KNOWN = [...KNOWN.filter(d => !dedupe(d)), { hostname, dnsName, token, lanIp: lanIp || old?.lanIp || '', pilot: b.pilot === true || old?.pilot === true, relay, announcedAt: Date.now() }];
     saveKnown();
     // reciprocidade na hora -- sem isso, um PC novo só aparecia pros outros
     // no próximo ciclo periódico deles (era de 1h), podendo levar até 1h
@@ -1192,6 +1198,9 @@ const srv = http.createServer(async (req, res) => {
           // /api/mesh) -- sondar o próprio https://<dns> só diria se o
           // Tailscale HTTPS está de pé, o que não é a pergunta do painel.
           if (d.self) return { ...d, online: true, ms: 0, updatedAt: getUpdatedAt() };
+          // bot relay (sem Tailscale): "online" é o canal /ws dele estar
+          // aberto agora -- não dá pra pingar dnsName porque não existe.
+          if (d.relay) { const up = RELAY_BOTS.has(d.hostname); return { ...d, online: up, ms: up ? 0 : null }; }
           if (!d.dnsName) return { ...d, online: false, ms: null };
           const t0 = Date.now();
           try {
@@ -1319,6 +1328,12 @@ const srv = http.createServer(async (req, res) => {
         // + /api/projects de cada um), reusada daqui pra não duplicar lógica
         // entre "o Coordenador fala sozinho" e "a pessoa toca num ícone".
         const all = await mcpCoordinator.listAllProjects({ token: TOKEN, port: PORT });
+        // bot relay não tem dnsName pra listAllProjects tentar; a lista de
+        // projetos dele veio junto no handshake /ws (ver botRelayHello) e
+        // fica pendurada no próprio socket -- só junta aqui.
+        for (const [hostname, botWs] of RELAY_BOTS) {
+          for (const p of botWs._projects || []) all.push({ ...p, alias: p.name, directory: p.path, machine: hostname });
+        }
         return J(all.filter(e => MESH_PROJECTS.includes(e.name) || MESH_PROJECTS.includes(e.alias)));
       }
       if (u.pathname === '/api/coordinator/prompt' && req.method === 'POST') {
@@ -2219,13 +2234,66 @@ function relayWs(ws, a) {
   ws.on('close', closeBoth);
   ws.on('error', closeBoth);
 }
+// --- relay via Servidor (sem Tailscale no bot) -------------------------------
+// Bot sem Tailscale não tem dnsName pra ninguém discar pra ele -- em vez
+// disso É O BOT quem disca pra fora, uma vez, pro endereço fixo e já
+// público do Servidor (Tailscale Funnel que já existe hoje). Esse socket
+// fica aberto e é multiplexado por sessionId (campo `id`): cada terminal
+// aberto por um piloto nesse bot vira um `{t:'open',id,...}` descendo por
+// esse MESMO socket, e os bytes de cada sessão sobem/descem com `{t:'d',
+// id,d}` -- nenhuma mudança no protocolo cliente<->servidor de sempre
+// (sessions-native.js/index.html), só um envelope por cima.
+const RELAY_BOTS = new Map(); // hostname -> ws (bot conectado, canal vivo)
+function botRelayHello(ws, a) {
+  const dev = KNOWN.find(k => k.token === a.token && k.relay);
+  if (!dev) { try { ws.close() } catch {}; return; }
+  RELAY_BOTS.set(dev.hostname, ws);
+  ws._projects = Array.isArray(a.projects) ? a.projects.slice(0, 50) : [];
+  const pending = new Map(); // id -> ws do piloto esperando essa sessão
+  ws._pending = pending;
+  ws.on('message', raw => {
+    let m; try { m = JSON.parse(raw); } catch { return; }
+    const p = pending.get(m.id);
+    if (!p || p.readyState !== 1) return;
+    if (m.t === 'd') p.send(m.d);
+    else if (m.t === 'close') { pending.delete(m.id); try { p.close() } catch {} }
+  });
+  const cleanup = () => {
+    if (RELAY_BOTS.get(dev.hostname) === ws) RELAY_BOTS.delete(dev.hostname);
+    pending.forEach(p => { try { p.close() } catch {} });
+    pending.clear();
+  };
+  ws.on('close', cleanup);
+  ws.on('error', cleanup);
+}
+let relaySessionSeq = 0;
+// mesma forma de relayWs (pilote abre terminal num device remoto), mas o
+// "remoto" aqui não é discável -- é o canal que O PRÓPRIO BOT já deixou
+// aberto (botRelayHello acima). Em vez de abrir uma conexão nova pro
+// device, pede pro device abrir a sessão e casa as duas pontas pelo id.
+function relayThroughBot(ws, botWs, a) {
+  const id = 'r' + (++relaySessionSeq) + '-' + Date.now();
+  botWs._pending.set(id, ws);
+  const send = frame => { if (botWs.readyState === 1) botWs.send(JSON.stringify(frame)); };
+  send({ t: 'open', id, project: a.project, mode: a.mode, cols: a.cols, rows: a.rows });
+  ws.on('message', raw => send({ t: 'd', id, d: String(raw) }));
+  ws.on('close', () => { botWs._pending.delete(id); send({ t: 'close', id }); });
+  ws.on('error', () => { botWs._pending.delete(id); send({ t: 'close', id }); });
+}
+// --- fim relay via Servidor ---------------------------------------------------
+
 function attach(ws) {
   const timeout = setTimeout(() => ws.close(), 5000);
   ws.once('message', m => {
     clearTimeout(timeout);
     let a; try { a = JSON.parse(m); } catch { return ws.close(); }
+    if (a.t === 'bot-relay') return botRelayHello(ws, a);
     if (a.t !== 'a' || !ok(a.token)) return ws.close();
-    if (a.machine) return relayWs(ws, a);
+    if (a.machine) {
+      const relayed = RELAY_BOTS.get(a.machine);
+      if (relayed) return relayThroughBot(ws, relayed, a);
+      return relayWs(ws, a);
+    }
     if (a.mode === 'coordinator') {
       if (!isDesktopInstalled()) return ws.close();
       fs.mkdirSync(COORD_DIR, { recursive: true });
@@ -2236,6 +2304,68 @@ function attach(ws) {
     if (!p) return ws.close();
     sessions.attachWs(ws, p, a.mode, a.cols, a.rows, notify);
   });
+}
+
+// --- lado do bot: disca pra fora, uma vez, pro Servidor (FORGE_RELAY_HOME) --
+// Alternativa ao Tailscale pra PC de funcionário: em vez de entrar numa
+// malha onde todo mundo vê todo mundo, o bot só sabe UM endereço (o do
+// Servidor, já público via Tailscale Funnel) e é ELE quem liga pra lá --
+// nunca fica esperando conexão de ninguém, não precisa de IP público
+// próprio nem client de VPN instalado. Se cair, reconecta sozinho com
+// backoff (mesmo padrão de connectTermWs no index.html).
+function makeMuxWs(send, id, onClose) {
+  const handlers = { message: [], close: [] };
+  const w = {
+    readyState: 1,
+    send: d => send({ t: 'd', id, d }),
+    close: () => { if (w.readyState !== 1) return; w.readyState = 3; send({ t: 'close', id }); onClose(); handlers.close.forEach(fn => fn()); },
+    on: (ev, fn) => { if (handlers[ev]) handlers[ev].push(fn); },
+    _emit: (ev, arg) => handlers[ev] && handlers[ev].forEach(fn => fn(arg)),
+  };
+  return w;
+}
+function startRelayClient() {
+  const home = String(process.env.FORGE_RELAY_HOME || '').trim().replace(/\/+$/, '');
+  if (!home) return;
+  const sessionsByid = new Map();
+  let attempt = 0;
+  function connect() {
+    fetch('https://' + home + '/api/announce', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hostname: getDeviceName(), token: TOKEN, relay: true, pilot: false }),
+    }).catch(() => {}).finally(() => {
+      let up;
+      try { up = new WSClient('wss://' + home + '/ws'); }
+      catch { return scheduleRetry(); }
+      up.on('open', () => {
+        attempt = 0;
+        const projects = PROJECTS.map(p => ({ name: p.name, path: p.path }));
+        up.send(JSON.stringify({ t: 'bot-relay', token: TOKEN, hostname: getDeviceName(), projects }));
+      });
+      up.on('message', raw => {
+        let m; try { m = JSON.parse(raw); } catch { return; }
+        if (m.t === 'open') {
+          const p = PROJECTS.find(x => x.name === m.project);
+          const send = frame => { if (up.readyState === 1) up.send(JSON.stringify(frame)); };
+          const fakeWs = makeMuxWs(send, m.id, () => sessionsByid.delete(m.id));
+          sessionsByid.set(m.id, fakeWs);
+          if (!p) { fakeWs.send('\r\n\x1b[31m[relay: projeto não encontrado neste bot]\x1b[0m\r\n'); fakeWs.close(); return; }
+          sessions.attachWs(fakeWs, p, m.mode, m.cols, m.rows, notify);
+        } else if (m.t === 'd') {
+          const s = sessionsByid.get(m.id); if (s) s._emit('message', m.d);
+        } else if (m.t === 'close') {
+          const s = sessionsByid.get(m.id); if (s) { sessionsByid.delete(m.id); s._emit('close'); }
+        }
+      });
+      // 'error' sempre é seguido de 'close' na lib ws -- só agenda retry no
+      // close, senão uma falha de conexão agenda duas reconexões de uma vez.
+      const dropSessions = () => { sessionsByid.forEach(s => s._emit('close')); sessionsByid.clear(); };
+      up.on('close', () => { dropSessions(); scheduleRetry(); });
+      up.on('error', dropSessions);
+    });
+  }
+  function scheduleRetry() { setTimeout(connect, Math.min(1000 * 2 ** attempt++, 10000)); }
+  connect();
 }
 
 // --- auto-update: checa uma vez por dia (e no boot) se tem versão nova no
@@ -2422,6 +2552,10 @@ if (WIN) { void checkForUpdates(); setInterval(() => void checkForUpdates(), 60 
 // sem tela (ex: Raspberry Pi) aparecer pros outros sem ninguém colar
 // token na mão -- roda em qualquer plataforma.
 void announceToPeers(); setInterval(() => void announceToPeers(), 5 * 60 * 1000);
+// bot sem Tailscale (ver startRelayClient acima) -- só ativa se o instalador
+// desse PC gravou FORGE_RELAY_HOME (endereço público do Servidor); zero
+// efeito em qualquer PC que já funciona hoje via Tailscale normal.
+startRelayClient();
 
 // --- motor de execução do coordenador: um `opencode serve` supervisionado
 // nesta máquina. Toda instrução despachada (local ou vinda de outra máquina
