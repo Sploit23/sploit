@@ -22,12 +22,25 @@
 # o POST /api/invite do FORGE (precisa de TAILSCALE_API_KEY no .env do
 # coordenador). Se a chave falhar, o script cai no login manual de sempre.
 #
+# -RelayHome <servidor:porta> -RelayKey <chave> -- bot SEM TAILSCALE NENHUM:
+# em vez de entrar numa malha onde todo PC vê todo PC, este PC só sabe UM
+# endereço (o do Servidor, já público) e é ELE quem disca pra lá, uma vez,
+# e fica esperando comando. Implica -Headless sempre (nunca instala
+# Tailscale, app de bandeja nem IA local). Gere o comando pronto com o
+# POST /api/relay-invite do FORGE (roda no Servidor). Pré-requisito único
+# fora do instalador: o Servidor precisa ter "tailscale funnel <porta>"
+# habilitado NAQUELA porta dedicada (nunca na porta principal da malha).
+#
 # Se faltar alguma dependência (winget, Node), o script avisa exatamente o
 # que falta em vez de travar silenciosamente.
 
-param([switch]$Headless, [string]$AuthKey)
-$HEADLESS = $Headless -or [bool]$env:FORGE_HEADLESS
-if ($HEADLESS) {
+param([switch]$Headless, [string]$AuthKey, [string]$RelayHome, [string]$RelayKey)
+$RELAY = [bool]$RelayHome
+$HEADLESS = $Headless -or [bool]$env:FORGE_HEADLESS -or $RELAY
+if ($RELAY -and -not $RelayKey) { throw "-RelayHome exige -RelayKey junto (pegue os dois prontos no POST /api/relay-invite do Servidor)." }
+if ($RELAY) {
+    Write-Host "==> Modo BOT RELAY ativo: sem Tailscale -- disca sozinho pra $RelayHome."
+} elseif ($HEADLESS) {
     Write-Host "==> Modo BOT ativo: só serviço + shell remoto (sem IA local, bandeja, UI web, MCP ou push)."
 }
 
@@ -66,6 +79,7 @@ if (-not (Test-Admin)) {
     # repassa a auth key pro processo elevado -- senão o tailnet só entraria
     # na janela sem admin (que não existe) e o relançamento cairia no manual.
     if ($AuthKey) { $elevArgs += @("-AuthKey", $AuthKey) }
+    if ($RelayHome) { $elevArgs += @("-RelayHome", $RelayHome, "-RelayKey", $RelayKey) }
     Start-Process powershell -Verb RunAs -ArgumentList $elevArgs
     Write-Host "Continua na janela nova (Administrador) que acabou de abrir."
     exit 0
@@ -85,7 +99,8 @@ function Test-Command($name) {
     return $?
 }
 
-if ((-not (Test-Command "winget")) -and ((-not (Test-Command "node")) -or (-not (Test-Command "npm")) -or (-not (Test-Command "tailscale")))) {
+$needsTailscale = -not $RELAY
+if ((-not (Test-Command "winget")) -and ((-not (Test-Command "node")) -or (-not (Test-Command "npm")) -or ($needsTailscale -and -not (Test-Command "tailscale")))) {
     Write-Host "winget não encontrado e falta node/npm/tailscale -- precisa do App Installer da Microsoft Store"
     Write-Host "(já vem em qualquer Windows 10/11 atualizado). Atualize o Windows e rode de novo."
     exit 1
@@ -125,6 +140,11 @@ if (-not (Test-Path $nodeExe)) {
 if (-not (Test-Command "npm")) { throw "npm não encontrado mesmo após instalar o Node. Verifique a conexão e rode de novo." }
 Write-Host "==> Usando node.exe: $nodeExe ($(& $nodeExe --version))"
 
+if ($RELAY) {
+    Write-Host "==> Modo RELAY -- pulando Tailscale inteiro (este PC nunca entra na malha, só disca pra $RelayHome)."
+    $tailscaleExe = $null
+}
+if (-not $RELAY) {
 if (-not (Test-Command "tailscale")) {
     Write-Host "==> Instalando Tailscale..."
     winget install -e --id Tailscale.Tailscale --accept-package-agreements --accept-source-agreements | Out-Null
@@ -135,6 +155,7 @@ $tailscaleExe = "C:\Program Files\Tailscale\tailscale.exe"
 if (-not (Test-Path $tailscaleExe)) { $tailscaleExe = "tailscale" }
 if (-not (Test-Path $tailscaleExe) -and -not (Test-Command "tailscale")) {
     throw "Tailscale não foi instalado corretamente (winget falhou?). Verifique a conexão e rode de novo."
+}
 }
 
 # opencode/claude code são opcionais: só fazem falta se alguém for abrir uma
@@ -273,6 +294,25 @@ if ($HEADLESS) {
     }
 }
 
+# diferente de FORGE_TOKEN (nunca muda sozinho, pra não invalidar o app já
+# pareado): RelayHome/RelayKey são config, não identidade -- rodar o
+# instalador de novo com valores diferentes (trocar de Servidor, rotacionar
+# a chave) deve atualizar o .env de verdade, não ficar preso no primeiro
+# valor gravado.
+function Set-EnvVar($name, $value) {
+    $line = "$name=$value"
+    if ((Test-Path $ENV_FILE) -and (Select-String -Path $ENV_FILE -Pattern "^$name=" -Quiet)) {
+        (Get-Content $ENV_FILE) -replace "^$name=.*$", $line | Set-Content -Path $ENV_FILE -Encoding ASCII
+    } else {
+        Add-Content -Path $ENV_FILE -Value $line -Encoding ASCII
+    }
+}
+if ($RELAY) {
+    Set-EnvVar "FORGE_RELAY_HOME" $RelayHome
+    Set-EnvVar "FORGE_RELAY_KEY" $RelayKey
+    Write-Host "==> FORGE_RELAY_HOME/FORGE_RELAY_KEY gravados no .env."
+}
+
 New-Item -ItemType Directory -Force -Path $FORGE_ROOT | Out-Null
 
 Write-Host "==> Registrando o Serviço do Windows..."
@@ -337,6 +377,17 @@ if ($HEADLESS) {
     Write-Host "==> Bit instalado -- ícone 'Sploit-Forge-Bit' na Área de Trabalho, abre sozinho no próximo login."
 }
 
+if ($RELAY) {
+    Write-Host ""
+    Write-Host "==================================================================="
+    Write-Host " Sploit-Forge (modo RELAY, sem Tailscale) instalado em: $FORGE_DIR"
+    Write-Host " Serviço do Windows: SploitForge -- liga sozinho no boot, reconecta"
+    Write-Host " sozinho se cair (backoff automático). Sem bandeja, sem UI web, sem"
+    Write-Host " este PC aparecer em nenhuma rede -- é ele quem disca pra fora."
+    Write-Host ""
+    Write-Host " Disca pra: $RelayHome"
+    Write-Host "==================================================================="
+} else {
 Write-Host ""
 Write-Host "==> Tailscale..."
 function Get-TsStatus {
@@ -574,3 +625,4 @@ Write-Host ""
 Write-Host " Serviço nativo do Windows -- liga sozinho no boot, reinicia sozinho se"
 Write-Host " cair. Sem WSL, sem VM, nada pra manter ligado manualmente."
 Write-Host "==================================================================="
+}

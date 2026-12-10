@@ -154,6 +154,28 @@ const PORTAL_ON = !!PORTAL_REAL_ROOT;
 // Tailscale funcionando perfeitamente. /health é a única rota sem token; todo
 // /api/* continua exigindo Bearer em qualquer rede que o PC estiver.
 const HOST = process.env.HOST || '0.0.0.0', PORT = +process.env.PORT || 7777;
+// porta PÚBLICA dedicada pro relay de bot sem Tailscale (ver RELAY_BOTS mais
+// abaixo) -- NUNCA a mesma $PORT acima, que serve o /api/* inteiro (run,
+// file, mcp...) com Bearer só. Expor $PORT direto pro Funnel jogaria a
+// malha inteira pra internet; aqui a superfície pública é só duas rotas
+// (ver relaySrv no fim do arquivo). Mesma lição de segurança do Portal de
+// Arquivos (porta 8443 dedicada, nunca a 443 da malha -- ver MESH_MEMORY.md).
+const RELAY_PORT = +process.env.FORGE_RELAY_PORT || 7778;
+const RELAY_KEY_FILE = path.join(__dirname, 'relay-key.json');
+// chave de pareamento do bot-relay -- sem ela, qualquer um na internet
+// podia "anunciar" um bot com o MESMO hostname de um de verdade e
+// sequestrar aquela sessão de terminal (/api/announce nunca teve
+// autenticação porque sempre só existiu dentro do tailnet; na porta
+// pública isso deixa de valer). Gerada uma vez e persistida -- o
+// instalador do bot recebe essa chave pronta (ver /api/relay-invite).
+const RELAY_KEY = (() => {
+  const fromEnv = (process.env.FORGE_RELAY_KEY || '').trim();
+  if (fromEnv) return fromEnv;
+  try { const saved = JSON.parse(fs.readFileSync(RELAY_KEY_FILE, 'utf8')).key; if (saved) return saved; } catch {}
+  const k = crypto.randomBytes(24).toString('hex');
+  try { fs.writeFileSync(RELAY_KEY_FILE, JSON.stringify({ key: k }), { mode: 0o600 }); fs.chmodSync(RELAY_KEY_FILE, 0o600); } catch {}
+  return k;
+})();
 // projects.json é mantido pelo app. Projetos criados pelo celular ficam em ROOT.
 const ROOT = path.resolve(process.env.FORGE_ROOT || path.join(os.homedir(), 'forge-projects'));
 const TRASH = path.join(os.homedir(), '.forge-trash');
@@ -236,6 +258,29 @@ function loadKnown() {
 }
 let KNOWN = loadKnown();
 const saveKnown = () => fs.writeFileSync(KNOWN_FILE, JSON.stringify(KNOWN, null, 2));
+// extraído de /api/announce pra ser chamado tanto da porta administrativa
+// quanto da porta pública dedicada do relay (ver RELAY_PORT/relaySrv) --
+// mesma validação dos dois lados, sem duplicar/desalinhar no futuro.
+function applyAnnounce(b) {
+  const hostname = String(b.hostname || '').trim().slice(0, 64);
+  const dnsName = String(b.dnsName || '').trim().slice(0, 253);
+  const token = String(b.token || '').trim();
+  const lanIp = String(b.lanIp || '').trim().slice(0, 64);
+  const relay = b.relay === true;
+  if (!hostname || (!relay && !dnsName) || token.length < 16) return { error: 'dados inválidos' };
+  const dedupe = d => relay ? d.hostname === hostname && d.relay : d.dnsName === dnsName;
+  const old = KNOWN.find(dedupe);
+  const isNew = !old;
+  KNOWN = [...KNOWN.filter(d => !dedupe(d)), { hostname, dnsName, token, lanIp: lanIp || old?.lanIp || '', pilot: b.pilot === true || old?.pilot === true, relay, announcedAt: Date.now() }];
+  saveKnown();
+  // reciprocidade na hora -- sem isso, um PC novo só aparecia pros outros
+  // no próximo ciclo periódico deles (era de 1h), podendo levar até 1h
+  // pra malha convergir nos dois sentidos. Só dispara pra quem é
+  // GENUINAMENTE novo (senão todo anúncio repetido virava um ping-pong
+  // infinito entre dois nós se respondendo um ao outro sem parar).
+  if (isNew) void announceToPeers();
+  return { ok: true };
+}
 const AGENTS_FILE = path.join(__dirname, 'agents.json');
 const DEFAULT_AGENTS = [{ name: 'Bit', project: 'sploit', machine: 'local', role: 'base da malha', tools: 'all', at: Date.now() }];
 function loadAgents() {
@@ -478,8 +523,13 @@ function moveToTrash(p) {
   catch { fs.cpSync(p.path, dest, { recursive: true }); fs.rmSync(p.path, { recursive: true, force: true }); }
 }
 
-const ok = t => typeof t === 'string' && t.length === TOKEN.length &&
-  crypto.timingSafeEqual(Buffer.from(t), Buffer.from(TOKEN));
+// comparação de tamanho fixo pra qualquer segredo -- usada por ok() abaixo
+// e pelo pareamento do bot-relay (RELAY_KEY, token de KNOWN), que agora
+// roda numa porta PÚBLICA: um `!==`/`===` normal vaza timing byte a byte,
+// pouco explorável mas sem custo nenhum fechar.
+const safeEq = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length &&
+  crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const ok = t => safeEq(t, TOKEN);
 // auth do Portal -- separada de propósito: compara só com PORTAL_TOKEN, nunca
 // com FORGE_TOKEN. Comprimento diferente nem chega no timingSafeEqual (que
 // lança se os buffers tiverem tamanhos diferentes). Token vazio nunca vale.
@@ -1032,29 +1082,13 @@ const srv = http.createServer(async (req, res) => {
   // "existo, meu token é X"; nunca devolve nada, nunca lê o registro (isso é
   // /api/known-devices, autenticado).
   if (u.pathname === '/api/announce' && req.method === 'POST') {
+    // bot sem Tailscale (relay:true) é a ÚNICA forma de anúncio que também
+    // chega pela porta pública dedicada (relaySrv) -- lá exige RELAY_KEY
+    // (ver mais abaixo). Nesta porta administrativa (dentro da malha),
+    // continua sem token de propósito, igual sempre foi.
     const b = await readBody(req);
-    const hostname = String(b.hostname || '').trim().slice(0, 64);
-    const dnsName = String(b.dnsName || '').trim().slice(0, 253);
-    const token = String(b.token || '').trim();
-    const lanIp = String(b.lanIp || '').trim().slice(0, 64);
-    const relay = b.relay === true;
-    // bot sem Tailscale (ver startRelayClient/relayThroughBot abaixo) não tem
-    // dnsName -- chega aqui só pra deixar o próprio token conhecido antes de
-    // abrir o canal /ws de tunelamento. Chave passa a ser hostname (não dá
-    // pra deduplicar por dnsName vazio entre vários bots assim).
-    if (!hostname || (!relay && !dnsName) || token.length < 16) return send('application/json', '{"error":"dados inválidos"}', 400);
-    const dedupe = d => relay ? d.hostname === hostname && d.relay : d.dnsName === dnsName;
-    const old = KNOWN.find(dedupe);
-    const isNew = !old;
-    KNOWN = [...KNOWN.filter(d => !dedupe(d)), { hostname, dnsName, token, lanIp: lanIp || old?.lanIp || '', pilot: b.pilot === true || old?.pilot === true, relay, announcedAt: Date.now() }];
-    saveKnown();
-    // reciprocidade na hora -- sem isso, um PC novo só aparecia pros outros
-    // no próximo ciclo periódico deles (era de 1h), podendo levar até 1h
-    // pra malha convergir nos dois sentidos. Só dispara pra quem é
-    // GENUINAMENTE novo (senão todo anúncio repetido virava um ping-pong
-    // infinito entre dois nós se respondendo um ao outro sem parar).
-    if (isNew) void announceToPeers();
-    return send('application/json', '{"ok":true}');
+    const r = applyAnnounce(b);
+    return send('application/json', JSON.stringify(r), r.error ? 400 : 200);
   }
   // servidor MCP do coordenador -- fora do /api/* de propósito (não é JSON
   // simples, o SDK assume controle total de req/res pro handshake MCP),
@@ -1940,6 +1974,31 @@ const srv = http.createServer(async (req, res) => {
         installerUrl: installer,
       });
     }
+    if (u.pathname === '/api/relay-invite' && req.method === 'POST') {
+      // Convite de bot SEM Tailscale (ver startRelayClient/RELAY_PORT). Não
+      // depende da API do Tailscale nem de nenhuma chave externa -- RELAY_KEY
+      // é gerada e guardada localmente (relay-key.json). Único pré-requisito
+      // que o código não pode fazer por você: o Funnel precisa estar
+      // habilitado NA RELAY_PORT deste Servidor (uma vez só, na mão).
+      const selfDns = await getSelfDns();
+      const relayHome = selfDns ? `${selfDns}:${RELAY_PORT}` : null;
+      const installer = INSTALLER_URL + '?v=' + Date.now();
+      const psBoot = 'Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; ';
+      const single = s => "'" + String(s).replace(/'/g, "''") + "'";
+      const installCommand = relayHome
+        ? psBoot + '& ([scriptblock]::Create((irm ' + installer + '))) -RelayHome ' + single(relayHome) + ' -RelayKey ' + single(RELAY_KEY)
+        : null;
+      return J({
+        ok: true,
+        relayHome,
+        relayKey: RELAY_KEY,
+        relayPort: RELAY_PORT,
+        installCommand,
+        installerUrl: installer,
+        warning: relayHome ? null : ('não achei o endereço Tailscale deste Servidor -- rode "tailscale status" aqui e monte o endereço como <dnsname>:' + RELAY_PORT + ' na mão.'),
+        funnelReminder: 'pré-requisito único (uma vez, feito aqui no Servidor): tailscale funnel ' + RELAY_PORT,
+      });
+    }
     // pedidos em linguagem natural pro piloto operar a malha (ver runTask).
     // GET é barato de propósito: o app do celular faz polling enquanto a
     // tela de Pedidos está aberta e o push avisa se o app estiver fechado.
@@ -2245,7 +2304,7 @@ function relayWs(ws, a) {
 // (sessions-native.js/index.html), só um envelope por cima.
 const RELAY_BOTS = new Map(); // hostname -> ws (bot conectado, canal vivo)
 function botRelayHello(ws, a) {
-  const dev = KNOWN.find(k => k.token === a.token && k.relay);
+  const dev = KNOWN.find(k => k.relay && safeEq(k.token, a.token));
   if (!dev) { try { ws.close() } catch {}; return; }
   RELAY_BOTS.set(dev.hostname, ws);
   ws._projects = Array.isArray(a.projects) ? a.projects.slice(0, 50) : [];
@@ -2332,7 +2391,7 @@ function startRelayClient() {
   function connect() {
     fetch('https://' + home + '/api/announce', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ hostname: getDeviceName(), token: TOKEN, relay: true, pilot: false }),
+      body: JSON.stringify({ hostname: getDeviceName(), token: TOKEN, relay: true, pilot: false, relayKey: process.env.FORGE_RELAY_KEY || '' }),
     }).catch(() => {}).finally(() => {
       let up;
       try { up = new WSClient('wss://' + home + '/ws'); }
@@ -3107,3 +3166,36 @@ srv.on('error', (e) => {
   logUpdate('erro no servidor HTTP: ' + e.message);
 });
 srv.listen(PORT, HOST, () => console.log(`FORGE em http://${HOST}:${PORT}`));
+
+// --- porta pública dedicada do relay (bot sem Tailscale) ---------------------
+// Só existe no Servidor que vai receber o Funnel (é inofensivo subir em
+// qualquer PC -- fica escutando sem nada chegar nela se o Funnel nunca for
+// apontado pra essa porta). Superfície mínima de propósito: SÓ estas duas
+// rotas, nada do /api/* administrativo mora aqui -- ver comentário em
+// RELAY_PORT acima pro porquê.
+const relaySrv = http.createServer(async (req, res) => {
+  const send = (type, body, code = 200) => { res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' }); res.end(body); };
+  const u = new URL(req.url, 'http://x');
+  if (u.pathname === '/api/announce' && req.method === 'POST') {
+    const b = await readBody(req);
+    if (b.relay !== true || !safeEq(String(b.relayKey || ''), RELAY_KEY)) return send('application/json', '{"error":"chave de pareamento inválida"}', 401);
+    const r = applyAnnounce(b);
+    return send('application/json', JSON.stringify(r), r.error ? 400 : 200);
+  }
+  send('text/plain', 'not found', 404);
+});
+relaySrv.on('error', e => logUpdate('erro no servidor de relay (porta ' + RELAY_PORT + '): ' + e.message));
+const relayWss = new WebSocketServer({ noServer: true });
+relaySrv.on('upgrade', (req, sock, head) => {
+  if (new URL(req.url, 'http://x').pathname !== '/ws') return sock.destroy();
+  relayWss.handleUpgrade(req, sock, head, ws => {
+    const timeout = setTimeout(() => ws.close(), 5000);
+    ws.once('message', m => {
+      clearTimeout(timeout);
+      let a; try { a = JSON.parse(m); } catch { return ws.close(); }
+      if (a.t !== 'bot-relay') return ws.close();
+      botRelayHello(ws, a);
+    });
+  });
+});
+relaySrv.listen(RELAY_PORT, HOST, () => console.log(`FORGE relay em http://${HOST}:${RELAY_PORT}`));
