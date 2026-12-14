@@ -43,7 +43,7 @@
 // resultado real (sucesso/falha do Restart-Service) no update.log.
 const path = require('path')
 const fs = require('fs')
-const { execFileSync } = require('child_process')
+const { execFileSync, spawn } = require('child_process')
 
 const SERVICE_NAME = 'sploitforge.exe'
 const UPDATE_LOG = path.join(__dirname, 'update.log')
@@ -90,6 +90,28 @@ if (action === 'do-restart') {
     process.exit(0)
   } catch (e) {
     const detail = errText(e)
+    // achado em 14/12 (Escritório): PC onde o Forge roda solto (node.exe
+    // server.js, sem nunca ter passado pelo `install` deste arquivo) nunca
+    // tem o serviço "sploitforge.exe" pra reiniciar -- Restart-Service
+    // falha sempre com esse erro, e sem fallback o processo velho nunca
+    // troca (checkForUpdates fica reagendando pra sempre, "processo vivo
+    // está mais antigo que o server.js em disco"). Mata o processo solto
+    // (mesma função que o `install` já usa antes de registrar o serviço) e
+    // sobe outro detached -- sem Service Control Manager nenhum, do jeito
+    // que já estava rodando antes.
+    if (/não é possível localizar|cannot find.*service|service.*does not exist/i.test(detail)) {
+      try {
+        killStrayServerProcesses()
+        const child = spawn(process.execPath, [path.join(__dirname, 'server.js')], { cwd: __dirname, detached: true, stdio: 'ignore', windowsHide: true })
+        child.unref()
+        appendLog('restart executado com sucesso (fallback sem Serviço do Windows -- processo solto, igual já estava)')
+        process.exit(0)
+      } catch (e2) {
+        appendLog('ERRO: fallback sem Serviço também falhou: ' + errText(e2).slice(0, 400))
+        console.error('ERRO: fallback sem Serviço falhou: ' + errText(e2))
+        process.exit(1)
+      }
+    }
     appendLog('ERRO: Restart-Service ' + SERVICE_NAME + ' FALHOU: ' + detail.slice(0, 400))
     console.error('ERRO: Restart-Service ' + SERVICE_NAME + ' falhou: ' + detail)
     process.exit(1)

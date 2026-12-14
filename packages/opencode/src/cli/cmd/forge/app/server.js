@@ -2020,7 +2020,12 @@ const srv = http.createServer(async (req, res) => {
         installerUrl: installer,
         warning: relayHome ? null : ('não achei o endereço Tailscale deste Servidor -- rode "tailscale status" aqui e monte o endereço como <dnsname>:' + RELAY_PORT + ' na mão.'),
         funnelReminder: RELAY_SHARED_PORT
-          ? ('pré-requisito único (uma vez, feito aqui no Servidor, com a porta ' + RELAY_SHARED_PORT + ' já funnelada): tailscale serve --bg --set-path=/relay --https=' + RELAY_SHARED_PORT + ' http://127.0.0.1:' + PORT + '/relay')
+          // "serve" (em vez de "funnel") aqui derrubaria o Funnel inteiro
+          // dessa porta -- achado na prática (ver handoff de 14/12): tirou
+          // o Portal de Arquivos do ar sem querer. "funnel" com --set-path
+          // liga/mantém o Funnel E adiciona o path, sem mexer nos outros
+          // paths já configurados na mesma porta.
+          ? ('pré-requisito único (uma vez, feito aqui no Servidor, com a porta ' + RELAY_SHARED_PORT + ' já funnelada): tailscale funnel --bg --set-path=/relay --https=' + RELAY_SHARED_PORT + ' http://127.0.0.1:' + PORT + '/relay')
           : ('pré-requisito único (uma vez, feito aqui no Servidor): tailscale funnel ' + RELAY_PORT),
       });
     }
