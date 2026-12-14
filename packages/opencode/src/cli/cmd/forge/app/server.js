@@ -161,6 +161,13 @@ const HOST = process.env.HOST || '0.0.0.0', PORT = +process.env.PORT || 7777;
 // (ver relaySrv no fim do arquivo). Mesma lição de segurança do Portal de
 // Arquivos (porta 8443 dedicada, nunca a 443 da malha -- ver MESH_MEMORY.md).
 const RELAY_PORT = +process.env.FORGE_RELAY_PORT || 7778;
+// fallback pra quando as 4 portas de Funnel do Tailscale (443/8443/8446/
+// 10000) já estiverem todas ocupadas (achado real: 8443 já tinha o Portal,
+// 8446/10000 já apontavam pra um serviço de terceiro sem relação com o
+// Sploit-Forge) -- usa o path /relay numa porta JÁ funnelada em vez de
+// pedir uma porta dedicada só pro relay. Ver bloco '/relay/api/announce'
+// e '/relay/ws' no handler principal.
+const RELAY_SHARED_PORT = (process.env.FORGE_RELAY_SHARED_PORT || '').trim();
 const RELAY_KEY_FILE = path.join(__dirname, 'relay-key.json');
 // chave de pareamento do bot-relay -- sem ela, qualquer um na internet
 // podia "anunciar" um bot com o MESMO hostname de um de verdade e
@@ -965,6 +972,22 @@ const srv = http.createServer(async (req, res) => {
   // app simples "Sploit Force": lista de PCs online (ver HUB_HTML acima)
   if (u.pathname === '/hub' || u.pathname === '/hub/') return send('text/html; charset=utf-8', HUB_HTML);
   if (u.pathname === '/bar') return send('text/html; charset=utf-8', BAR_HTML);
+  // --- Relay de bot sem Tailscale, por path (/relay/api/announce) --------
+  // Mesma coisa que a porta dedicada (relaySrv/RELAY_PORT) expõe, só que
+  // sob um prefixo de path nesta porta administrativa -- existe porque o
+  // Tailscale Funnel só libera 4 portas fixas (443/8443/8446/10000) e elas
+  // podem já estar todas ocupadas (achado real: 8443 já tinha o Portal,
+  // 8446/10000 já apontavam pra um serviço de terceiro --
+  // C:\ProgramData\PortalDAV\server.js -- sem relação com o Sploit-Forge,
+  // nunca mexer nessas duas). Preferir RELAY_PORT dedicado quando houver
+  // porta livre; isso aqui é o fallback via path quando não houver. Mesmo
+  // par de rotas (`/api/announce` + `/ws`), mesma checagem de RELAY_KEY.
+  if (u.pathname === '/relay/api/announce' && req.method === 'POST') {
+    const b = await readBody(req);
+    if (b.relay !== true || !safeEq(String(b.relayKey || ''), RELAY_KEY)) return send('application/json', '{"error":"chave de pareamento inválida"}', 401);
+    const r = applyAnnounce(b);
+    return send('application/json', JSON.stringify(r), r.error ? 400 : 200);
+  }
   // --- Portal de Arquivos público (/portal/<token>/...) ---
   // Bloco PRÓPRIO, nunca dentro do /api/*: a única credencial aqui é o token
   // da URL, comparado só com PORTAL_TOKEN. Um link do Portal não abre rota
@@ -1981,7 +2004,7 @@ const srv = http.createServer(async (req, res) => {
       // que o código não pode fazer por você: o Funnel precisa estar
       // habilitado NA RELAY_PORT deste Servidor (uma vez só, na mão).
       const selfDns = await getSelfDns();
-      const relayHome = selfDns ? `${selfDns}:${RELAY_PORT}` : null;
+      const relayHome = selfDns ? (RELAY_SHARED_PORT ? `${selfDns}:${RELAY_SHARED_PORT}/relay` : `${selfDns}:${RELAY_PORT}`) : null;
       const installer = INSTALLER_URL + '?v=' + Date.now();
       const psBoot = 'Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; ';
       const single = s => "'" + String(s).replace(/'/g, "''") + "'";
@@ -1992,11 +2015,13 @@ const srv = http.createServer(async (req, res) => {
         ok: true,
         relayHome,
         relayKey: RELAY_KEY,
-        relayPort: RELAY_PORT,
+        relayPort: RELAY_SHARED_PORT || RELAY_PORT,
         installCommand,
         installerUrl: installer,
         warning: relayHome ? null : ('não achei o endereço Tailscale deste Servidor -- rode "tailscale status" aqui e monte o endereço como <dnsname>:' + RELAY_PORT + ' na mão.'),
-        funnelReminder: 'pré-requisito único (uma vez, feito aqui no Servidor): tailscale funnel ' + RELAY_PORT,
+        funnelReminder: RELAY_SHARED_PORT
+          ? ('pré-requisito único (uma vez, feito aqui no Servidor, com a porta ' + RELAY_SHARED_PORT + ' já funnelada): tailscale serve --bg --set-path=/relay --https=' + RELAY_SHARED_PORT + ' http://127.0.0.1:' + PORT + '/relay')
+          : ('pré-requisito único (uma vez, feito aqui no Servidor): tailscale funnel ' + RELAY_PORT),
       });
     }
     // pedidos em linguagem natural pro piloto operar a malha (ver runTask).
@@ -2143,7 +2168,20 @@ srv.on('upgrade', (req, sock, head) => {
     up.on('error', () => sock.destroy()); sock.on('error', () => up.destroy());
     return;
   }
-  if (new URL(req.url, 'http://x').pathname !== '/ws') return sock.destroy();
+  const upPath = new URL(req.url, 'http://x').pathname;
+  if (upPath === '/relay/ws') {
+    relayWss.handleUpgrade(req, sock, head, ws => {
+      const timeout = setTimeout(() => ws.close(), 5000);
+      ws.once('message', m => {
+        clearTimeout(timeout);
+        let a; try { a = JSON.parse(m); } catch { return ws.close(); }
+        if (a.t !== 'bot-relay') return ws.close();
+        botRelayHello(ws, a);
+      });
+    });
+    return;
+  }
+  if (upPath !== '/ws') return sock.destroy();
   wss.handleUpgrade(req, sock, head, attach);
 });
 
