@@ -1010,6 +1010,16 @@ const srv = http.createServer(async (req, res) => {
     const home = RELAY_SHARED_PORT ? (dns + ':' + RELAY_SHARED_PORT + '/relay') : (dns + ':' + RELAY_PORT);
     const ps = [
       '$ErrorActionPreference = "Stop"',
+      '# nao converter PC que ja e da malha (pilot/Tailscale) por acidente:',
+      '$envFile = Join-Path $env:ProgramData "SploitForge\\.env"',
+      'if (Test-Path $envFile) {',
+      '  $cfg = Get-Content $envFile -Raw',
+      '  if ($cfg -match "(?m)^FORGE_RELAY_HOME=") {',
+      '    Write-Host "==> Este PC ja e bot relay -- reinstalando/atualizando..."',
+      '  } elseif ($cfg -match "(?m)^FORGE_TOKEN=") {',
+      '    throw "Este PC JA tem o Sploit-Forge (modo Tailscale/piloto). Nada foi alterado. Para converter MESMO em bot relay use o instalador manual com -RelayHome/-RelayKey."',
+      '  }',
+      '}',
       'Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force',
       '[Net.ServicePointManager]::SecurityProtocol = 3072',
       '$u = "https://github.com/Sploit23/sploit/raw/refs/heads/dev/packages/opencode/src/cli/cmd/forge/app/win-native-install.ps1"',
@@ -2972,7 +2982,7 @@ async function checkForUpdates() {
   }
 }
 // de 24h pra poucos minutos -- o pedido era "quando a gente subir uma
-// atualização os PCs já atualizam", sem precisar do botão manual (↻ /
+// atualização os PCs já atualizam", sem precisar do botão manual (��� /
 // api/check-updates) nem esperar quase um dia. Custo é baixo: um GET por
 // arquivo do UPDATE_FILES (todos pequenos) quando nada muda, cai fora na
 // primeira comparação (changed === false).
