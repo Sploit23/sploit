@@ -262,7 +262,7 @@ function createMcpServer(ctx, scope) {
   }, async () => {
     const devices = await meshDevices(ctx);
     if (!devices.length) return { content: [{ type: 'text', text: '(nenhuma máquina encontrada)' }] };
-    const text = devices.map(d => `${d.online ? '●' : '○'} ${d.hostname}${d.self ? ' (esta máquina)' : ''}${d.pilot ? ' [piloto]' : ''} — ${d.dnsName || 'sem endereço Tailscale'}${d.online && d.ms != null ? ' · ' + d.ms + 'ms' : d.online ? '' : ' · offline'}`).join('\n');
+    const text = devices.map(d => `${d.online ? '●' : '○'} ${d.hostname}${d.self ? ' (esta máquina)' : ''}${d.pilot ? ' [piloto]' : ''} — ${d.relay ? ('via relay' + (d.relayVia ? ' (' + d.relayVia + ')' : '')) : (d.dnsName || 'sem endereço Tailscale')}${d.online && d.ms != null ? ' · ' + d.ms + 'ms' : d.online ? '' : ' · offline'}`).join('\n');
     return { content: [{ type: 'text', text }] };
   });
 
@@ -376,13 +376,14 @@ function createMcpServer(ctx, scope) {
     try {
       const devices = (await meshDevices(ctx)).filter(d => d.online);
       const targets = machine
-        ? devices.filter(d => d.hostname.toLowerCase() === machine.toLowerCase() || d.dnsName.toLowerCase() === machine.toLowerCase())
+        ? devices.filter(d => (d.hostname || '').toLowerCase() === machine.toLowerCase() || (d.dnsName || '').toLowerCase() === machine.toLowerCase())
         : devices;
       if (!targets.length) return { content: [{ type: 'text', text: `máquina "${machine}" não encontrada ou offline` }], isError: true };
       const lines = [];
       for (const d of targets) {
         try {
           if (d.self) await postJson(`http://127.0.0.1:${ctx.port}/api/check-updates`, ctx.token, {}, 20000);
+          else if (d.relay) await postJson(`http://127.0.0.1:${ctx.port}/api/check-updates`, ctx.token, { machine: d.hostname }, 20000);
           else await postJson(`http://127.0.0.1:${ctx.port}/api/check-updates`, ctx.token, { dnsName: d.dnsName }, 20000);
           lines.push(`${d.hostname}: pedido de atualização enviado (reinicia em segundos se houver versão nova)`);
         } catch (e) {

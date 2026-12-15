@@ -276,7 +276,7 @@ function applyAnnounce(b) {
   const relay = b.relay === true;
   const relayVia = relay ? String(b.relayVia || '').trim().slice(0, 253) : '';
   if (!hostname || (!relay && !dnsName) || token.length < 16) return { error: 'dados inválidos' };
-  const dedupe = d => relay ? d.hostname === hostname && d.relay : d.dnsName === dnsName;
+  const dedupe = d => relay ? d.relay === true && (safeEq(d.token, token) || d.hostname === hostname) : d.dnsName === dnsName;
   const old = KNOWN.find(dedupe);
   const isNew = !old;
   KNOWN = [...KNOWN.filter(d => !dedupe(d)), { hostname, dnsName, token, lanIp: lanIp || old?.lanIp || '', pilot: b.pilot === true || old?.pilot === true, relay, relayVia: relay ? (relayVia || old?.relayVia || '') : undefined, announcedAt: Date.now() }];
@@ -1248,6 +1248,21 @@ const srv = http.createServer(async (req, res) => {
       }
       // bots relay conectados AGORA neste gateway (usado por outros pilotos
       // da malha pra saber se o bot relay está online -- ver /api/mesh).
+      if (u.pathname === '/api/relay-call' && req.method === 'POST') {
+        // outros pilotos da malha chamam aqui quando querem falar com um bot
+        // relay conectado NESTE gateway (ver relayDeviceCall no lado de lá).
+        const b = await readBody(req, 64 * 1024 * 1024);
+        const dev = KNOWN.find(k => k.relay && k.hostname === b.hostname);
+        if (!dev) return J({ status: 404, data: { error: 'bot relay não conhecido: ' + b.hostname } }, 404);
+        const botWs = RELAY_BOTS.get(dev.hostname);
+        if (!botWs) return J({ status: 503, data: { error: 'bot relay offline (canal não está aberto agora)' } });
+        const rpc = String(b.rpc || '');
+        if (!['run', 'file', 'browse', 'stats', 'check-updates', 'device-name', 'download', 'receive'].includes(rpc))
+          return J({ status: 400, data: { error: 'rpc desconhecido: ' + rpc } });
+        const payload = b.payload && typeof b.payload === 'object' ? b.payload : {};
+        const timeoutMs = Math.max(5000, Math.min(+b.timeoutMs || 20000, 630000));
+        return J(await relayBotRpc(botWs, rpc, payload, timeoutMs));
+      }
       if (u.pathname === '/api/relay-bots' && req.method === 'GET') return J([...RELAY_BOTS.keys()]);
       if (u.pathname === '/api/mesh' && req.method === 'GET') {
         // lista simples de PCs (esta + todas já anunciadas) com status
@@ -1634,10 +1649,23 @@ const srv = http.createServer(async (req, res) => {
         if (!p) return J({ error: 'path obrigatório' }, 400);
         const machine = u.searchParams.get('machine');
         if (machine) {
-          const dev = KNOWN.find(k => k.dnsName === machine);
+          const dev = KNOWN.find(k => k.dnsName === machine || k.hostname === machine);
           if (!dev) return J({ error: 'dispositivo não conhecido' }, 404);
+          if (dev.relay) {
+            const rr = await relayDeviceCall(dev, 'download', { path: p }, 90000);
+            if (!rr) return J({ error: 'bot relay offline' }, 503);
+            if (rr.status < 200 || rr.status >= 300) return J(rr.data && rr.data.error ? rr.data : { error: 'destino respondeu ' + rr.status }, rr.status >= 400 && rr.status < 600 ? rr.status : 502);
+            const buf = Buffer.from(String(rr.data.dataBase64 || ''), 'base64');
+            res.writeHead(200, {
+              'Content-Type': rr.data.contentType || 'application/octet-stream',
+              'Content-Disposition': rr.data.contentDisposition || 'attachment',
+              'Content-Length': buf.length,
+            });
+            res.end(buf);
+            return;
+          }
           try {
-            const r = await fetch(`https://${machine}/api/download?path=${encodeURIComponent(p)}`, {
+            const r = await fetch(`https://${dev.dnsName}/api/download?path=${encodeURIComponent(p)}`, {
               headers: { Authorization: 'Bearer ' + dev.token },
               signal: AbortSignal.timeout(120000),
             });
@@ -1766,15 +1794,41 @@ const srv = http.createServer(async (req, res) => {
         const srcPath = String(b.path || '');
         const toMachine = String(b.toMachine || '').trim();
         if (!srcPath || !toMachine) return J({ error: 'parâmetros inválidos' }, 400);
-        const dev = KNOWN.find(k => k.dnsName === toMachine);
+        const dev = KNOWN.find(k => k.dnsName === toMachine || k.hostname === toMachine);
         if (!dev) return J({ error: 'dispositivo não conhecido' }, 404);
         let st; try { st = fs.statSync(srcPath) } catch { return J({ error: 'não encontrado' }, 404) }
         const name = path.basename(srcPath);
+        // bot relay: nao da pra abrir conexao HTTP nele; empacota (tar.gz se
+        // pasta) e manda em base64 pelo tunel RPC do WS (rpc receive).
+        if (dev.relay) {
+          try {
+            let kind = 'file', buf;
+            if (st.isDirectory()) {
+              kind = 'dir';
+              const tar = spawn('tar', ['czf', '-', '--exclude=node_modules', '-C', path.dirname(srcPath), path.basename(srcPath)]);
+              const chunks = [];
+              let total = 0;
+              for await (const c of tar.stdout) {
+                total += c.length;
+                if (total > 30 * 1024 * 1024) { try { tar.kill() } catch {}; return J({ error: 'pasta grande demais pro envio via relay (máx 30MB)' }, 413); }
+                chunks.push(c);
+              }
+              buf = Buffer.concat(chunks);
+            } else {
+              if (st.size > 30 * 1024 * 1024) return J({ error: 'arquivo grande demais pro envio via relay (máx 30MB)' }, 413);
+              buf = fs.readFileSync(srcPath);
+            }
+            const rr = await relayDeviceCall(dev, 'receive', { name, kind, dataBase64: buf.toString('base64') }, 150000);
+            if (!rr) return J({ error: 'bot relay offline' }, 503);
+            if (rr.status < 200 || rr.status >= 300) return J(rr.data && rr.data.error ? rr.data : { error: 'destino respondeu ' + rr.status }, rr.status >= 400 && rr.status < 600 ? rr.status : 502);
+            return J(rr.data);
+          } catch (e) { return J({ error: String(e.message || e).slice(0, 200) }, 500) }
+        }
         try {
           if (st.isDirectory()) {
             const tar = spawn('tar', ['czf', '-', '--exclude=node_modules', '-C', path.dirname(srcPath), path.basename(srcPath)]);
             tar.on('error', (e) => { try { tar.stdout.destroy(e) } catch {} });
-            const r = await fetch(`https://${toMachine}/api/files-receive?name=${encodeURIComponent(name)}&kind=dir`, {
+            const r = await fetch(`https://${dev.dnsName}/api/files-receive?name=${encodeURIComponent(name)}&kind=dir`, {
               method: 'POST',
               headers: { Authorization: 'Bearer ' + dev.token, 'Content-Type': 'application/gzip' },
               body: Readable.toWeb(tar.stdout),
@@ -1785,7 +1839,7 @@ const srv = http.createServer(async (req, res) => {
             return J(j);
           }
           const rs = fs.createReadStream(srcPath);
-          const r = await fetch(`https://${toMachine}/api/files-receive?name=${encodeURIComponent(name)}&kind=file`, {
+          const r = await fetch(`https://${dev.dnsName}/api/files-receive?name=${encodeURIComponent(name)}&kind=file`, {
             method: 'POST',
             headers: { Authorization: 'Bearer ' + dev.token, 'Content-Type': 'application/octet-stream' },
             body: Readable.toWeb(rs),
@@ -1872,17 +1926,17 @@ const srv = http.createServer(async (req, res) => {
       const b = await readBody(req);
       const name = String(b.name || '').trim().slice(0, 40);
       if (!name) return J({ error: 'nome vazio' }, 400);
-      const dnsName = String(b.dnsName || '').trim();
-      if (dnsName) {
-        // renomear OUTRO device (botão "renomear" em Pareamento) -- o nome é
-        // dono de quem o usa, não de quem está olhando, então repassa pro
-        // device certo com o token dele em vez de só guardar uma etiqueta
-        // local que some ao trocar de PC (era exatamente isso que o usuário
-        // reportou como inconsistente entre máquinas).
-        const dev = KNOWN.find(k => k.dnsName === dnsName);
+      const target = String(b.machine || b.dnsName || '').trim();
+      if (target) {
+        const dev = KNOWN.find(k => k.dnsName === target || k.hostname === target);
         if (!dev) return J({ error: 'dispositivo não conhecido' }, 404);
+        const rr = await relayDeviceCall(dev, 'device-name', { name }, 20000);
+        if (rr) {
+          if (rr.status < 200 || rr.status >= 300) return J(rr.data && rr.data.error ? rr.data : { error: 'destino respondeu ' + rr.status }, rr.status >= 400 && rr.status < 600 ? rr.status : 502);
+          return J(rr.data);
+        }
         try {
-          const r = await fetch(`https://${dnsName}/api/device-name`, {
+          const r = await fetch(`https://${dev.dnsName}/api/device-name`, {
             method: 'PUT',
             headers: { Authorization: 'Bearer ' + dev.token, 'Content-Type': 'application/json' },
             body: JSON.stringify({ name }),
@@ -1903,12 +1957,17 @@ const srv = http.createServer(async (req, res) => {
       // fora desse ciclo (era exatamente a reclamação original: toda
       // atualização minha exigia colar comando no PowerShell na mão).
       const b = await readBody(req).catch(() => ({}));
-      const dnsName = String((b && b.dnsName) || '').trim();
-      if (dnsName) {
-        const dev = KNOWN.find(k => k.dnsName === dnsName);
+      const target = String((b && (b.machine || b.dnsName)) || '').trim();
+      if (target) {
+        const dev = KNOWN.find(k => k.dnsName === target || k.hostname === target);
         if (!dev) return J({ error: 'dispositivo não conhecido' }, 404);
+        const rr = await relayDeviceCall(dev, 'check-updates', {}, 20000);
+        if (rr) {
+          if (rr.status < 200 || rr.status >= 300) return J(rr.data && rr.data.error ? rr.data : { error: 'destino respondeu ' + rr.status }, rr.status >= 400 && rr.status < 600 ? rr.status : 502);
+          return J(rr.data);
+        }
         try {
-          const r = await fetch(`https://${dnsName}/api/check-updates`, {
+          const r = await fetch(`https://${dev.dnsName}/api/check-updates`, {
             method: 'POST',
             headers: { Authorization: 'Bearer ' + dev.token },
             signal: AbortSignal.timeout(15000),
@@ -2162,10 +2221,15 @@ const srv = http.createServer(async (req, res) => {
       if (machine) {
         // ver estatística de outro PC sem navegar pro link dele -- mesmo
         // proxy de sempre (resolve via KNOWN, repassa com o token do dono).
-        const dev = KNOWN.find(k => k.dnsName === machine);
+        const dev = KNOWN.find(k => k.dnsName === machine || k.hostname === machine);
         if (!dev) return J({ error: 'dispositivo não conhecido' }, 404);
+        const rr = await relayDeviceCall(dev, 'stats', {}, 15000);
+        if (rr) {
+          if (rr.status < 200 || rr.status >= 300) return J(rr.data && rr.data.error ? rr.data : { error: 'destino respondeu ' + rr.status }, rr.status >= 400 && rr.status < 600 ? rr.status : 502);
+          return J(rr.data);
+        }
         try {
-          const r = await fetch(`https://${machine}/api/stats`, {
+          const r = await fetch(`https://${dev.dnsName}/api/stats`, {
             headers: { Authorization: 'Bearer ' + dev.token },
             signal: AbortSignal.timeout(8000),
           });
@@ -2354,11 +2418,24 @@ function meshMemoryBlock() {
 function relayWs(ws, a) {
   const dev = KNOWN.find(k => k.dnsName === a.machine || k.hostname === a.machine);
   if (!dev || !dev.token) { ws.send('\r\n\x1b[31m[relay: dispositivo não conhecido]\x1b[0m\r\n'); return ws.close(); }
+  // bot relay nao tem dnsName: quem tem o canal /ws dele aberto e o gateway
+  // (relayVia). O auth vai com o token do GATEWAY e machine=hostname do bot.
+  let target = dev.dnsName, token = dev.token;
+  if (dev.relay) {
+    if (RELAY_BOTS.has(dev.hostname)) return relayThroughBot(ws, RELAY_BOTS.get(dev.hostname), a);
+    const gw = KNOWN.find(k => !k.relay && (k.dnsName === dev.relayVia || k.hostname === dev.relayVia));
+    if (!gw || !gw.dnsName) { ws.send('\r\n\x1b[31m[relay: bot relay sem gateway conhecido (relayVia vazio)]\x1b[0m\r\n'); return ws.close(); }
+    target = gw.dnsName; token = gw.token;
+  }
+  if (!target) { ws.send('\r\n\x1b[31m[relay: dispositivo sem endereço]\x1b[0m\r\n'); return ws.close(); }
   let up;
-  try { up = new WSClient('wss://' + dev.dnsName + '/ws'); }
+  try { up = new WSClient('wss://' + target + '/ws'); }
   catch (e) { ws.send('\r\n\x1b[31m[relay: ' + String(e.message || e).slice(0, 200) + ']\x1b[0m\r\n'); return ws.close(); }
   const closeBoth = () => { try { up.close() } catch {}; try { ws.close() } catch {} };
-  up.on('open', () => up.send(JSON.stringify({ t: 'a', token: dev.token, project: a.project, mode: a.mode, cols: a.cols, rows: a.rows })));
+  const authFrame = dev.relay
+    ? { t: 'a', token, machine: dev.hostname, project: a.project, mode: a.mode, cols: a.cols, rows: a.rows }
+    : { t: 'a', token, project: a.project, mode: a.mode, cols: a.cols, rows: a.rows };
+  up.on('open', () => up.send(JSON.stringify(authFrame)));
   up.on('message', raw => ws.readyState === 1 && ws.send(raw));
   up.on('error', e => { if (ws.readyState === 1) ws.send('\r\n\x1b[31m[relay: ' + String(e.message || e).slice(0, 200) + ']\x1b[0m\r\n'); closeBoth(); });
   up.on('close', closeBoth);
@@ -2379,6 +2456,12 @@ const RELAY_BOTS = new Map(); // hostname -> ws (bot conectado, canal vivo)
 function botRelayHello(ws, a) {
   const dev = KNOWN.find(k => k.relay && safeEq(k.token, a.token));
   if (!dev) { try { ws.close() } catch {}; return; }
+  const newHost = String(a.hostname || '').trim().slice(0, 64);
+  if (newHost && newHost !== dev.hostname) {
+    for (const [h, w] of [...RELAY_BOTS]) if (w === ws) RELAY_BOTS.delete(h);
+    dev.hostname = newHost;
+    saveKnown();
+  }
   RELAY_BOTS.set(dev.hostname, ws);
   ws._projects = Array.isArray(a.projects) ? a.projects.slice(0, 50) : [];
   const pending = new Map(); // id -> ws do piloto esperando essa sessão
@@ -2397,7 +2480,7 @@ function botRelayHello(ws, a) {
     else if (m.t === 'close') { pending.delete(m.id); try { p.close() } catch {} }
   });
   const cleanup = () => {
-    if (RELAY_BOTS.get(dev.hostname) === ws) RELAY_BOTS.delete(dev.hostname);
+    for (const [h, w] of [...RELAY_BOTS]) if (w === ws) RELAY_BOTS.delete(h);
     pending.forEach(p => { try { p.close() } catch {} });
     pending.clear();
     ws._rpc.forEach(q => { clearTimeout(q.timer); q.resolve({ status: 503, data: { error: 'bot relay desconectou' } }); });
@@ -2453,21 +2536,15 @@ async function relayDeviceCall(dev, rpc, payload, timeoutMs) {
     const gw = KNOWN.find(k => !k.relay && (k.dnsName === dev.relayVia || k.hostname === dev.relayVia));
     if (gw && gw.dnsName) {
       try {
-        if (rpc === 'browse') {
-          const rp = payload && payload.path;
-          const r = await fetch(`https://${gw.dnsName}/api/browse?machine=${encodeURIComponent(dev.hostname)}${rp ? '&path=' + encodeURIComponent(rp) : ''}`, {
-            headers: { Authorization: 'Bearer ' + gw.token },
-            signal: AbortSignal.timeout(timeoutMs),
-          });
-          return { status: r.status, data: await r.json().catch(() => ({})) };
-        }
-        const r = await fetch(`https://${gw.dnsName}/api/${rpc}`, {
+        const r = await fetch(`https://${gw.dnsName}/api/relay-call`, {
           method: 'POST',
           headers: { Authorization: 'Bearer ' + gw.token, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...payload, machine: dev.hostname }),
-          signal: AbortSignal.timeout(timeoutMs),
+          body: JSON.stringify({ hostname: dev.hostname, rpc, payload, timeoutMs }),
+          signal: AbortSignal.timeout(timeoutMs + 5000),
         });
-        return { status: r.status, data: await r.json().catch(() => ({})) };
+        const j = await r.json().catch(() => null);
+        if (j && typeof j.status === 'number') return j;
+        return { status: 502, data: { error: 'gateway respondeu ' + r.status } };
       } catch (e) { return { status: 500, data: { error: String(e.message || e).slice(0, 200) } }; }
     }
   }
@@ -2557,6 +2634,7 @@ function makeMuxWs(send, id, onClose) {
   };
   return w;
 }
+let relayKick = null; // forca reconexao do canal relay (usado apos renomear o bot)
 function startRelayClient() {
   const home = String(process.env.FORGE_RELAY_HOME || '').trim().replace(/\/+$/, '');
   if (!home) return;
@@ -2570,6 +2648,7 @@ function startRelayClient() {
       let up;
       try { up = new WSClient('wss://' + home + '/ws'); }
       catch { return scheduleRetry(); }
+      relayKick = () => { try { up.close(); } catch {} };
       up.on('open', () => {
         attempt = 0;
         const projects = PROJECTS.map(p => ({ name: p.name, path: p.path }));
@@ -2620,6 +2699,41 @@ function startRelayClient() {
                 res = { status: r.status, data: await r.json().catch(() => ({})) };
               } else if (m.rpc === 'browse') {
                 const r = await fetch(`http://127.0.0.1:${PORT}/api/browse${m.path ? '?path=' + encodeURIComponent(m.path) : ''}`, { headers, signal: AbortSignal.timeout(15000) });
+                res = { status: r.status, data: await r.json().catch(() => ({})) };
+              } else if (m.rpc === 'stats') {
+                const r = await fetch(`http://127.0.0.1:${PORT}/api/stats`, { headers, signal: AbortSignal.timeout(10000) });
+                res = { status: r.status, data: await r.json().catch(() => ({})) };
+              } else if (m.rpc === 'check-updates') {
+                const r = await fetch(`http://127.0.0.1:${PORT}/api/check-updates`, { method: 'POST', headers, body: '{}', signal: AbortSignal.timeout(10000) });
+                res = { status: r.status, data: await r.json().catch(() => ({})) };
+              } else if (m.rpc === 'device-name') {
+                const r = await fetch(`http://127.0.0.1:${PORT}/api/device-name`, { method: 'PUT', headers, body: JSON.stringify({ name: m.name }), signal: AbortSignal.timeout(10000) });
+                res = { status: r.status, data: await r.json().catch(() => ({})) };
+                if (r.ok) setTimeout(() => { try { if (typeof relayKick === 'function') relayKick(); } catch {} }, 200);
+              } else if (m.rpc === 'download') {
+                const r = await fetch(`http://127.0.0.1:${PORT}/api/download?path=${encodeURIComponent(String(m.path || ''))}`, { headers, signal: AbortSignal.timeout(60000) });
+                if (!r.ok) {
+                  res = { status: r.status, data: await r.json().catch(() => ({})) };
+                } else {
+                  const buf = Buffer.from(await r.arrayBuffer());
+                  if (buf.length > 25 * 1024 * 1024) {
+                    res = { status: 413, data: { error: 'arquivo/pasta grande demais pro download via relay (máx 25MB)' } };
+                  } else {
+                    res = { status: 200, data: {
+                      contentType: r.headers.get('content-type') || 'application/octet-stream',
+                      contentDisposition: r.headers.get('content-disposition') || 'attachment',
+                      size: buf.length, dataBase64: buf.toString('base64'),
+                    } };
+                  }
+                }
+              } else if (m.rpc === 'receive') {
+                const kind = m.kind === 'dir' ? 'dir' : 'file';
+                const r = await fetch(`http://127.0.0.1:${PORT}/api/files-receive?name=${encodeURIComponent(String(m.name || ''))}&kind=${kind}`, {
+                  method: 'POST',
+                  headers: { Authorization: 'Bearer ' + TOKEN, 'Content-Type': kind === 'dir' ? 'application/gzip' : 'application/octet-stream' },
+                  body: Buffer.from(String(m.dataBase64 || ''), 'base64'),
+                  signal: AbortSignal.timeout(120000),
+                });
                 res = { status: r.status, data: await r.json().catch(() => ({})) };
               } else {
                 res = { status: 400, data: { error: 'rpc desconhecido: ' + m.rpc } };

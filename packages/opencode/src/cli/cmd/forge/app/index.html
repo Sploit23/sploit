@@ -539,7 +539,7 @@ function showDock(){
   const dock=$('#dropdock');dock.replaceChildren();
   KNOWN_DEVICES.forEach(d=>{
     if(!d.token)return; // sem token salvo não dá pra mandar pra lá
-    const z=h('div','dropzone');z.dataset.hostname=d.dnsName;
+    const z=h('div','dropzone');z.dataset.hostname=devId(d);
     const icon=h('span',0);icon.innerHTML=DEV_ICON;
     z.append(icon,h('b',0,d.hostname||d.dnsName));
     dock.append(z);
@@ -615,7 +615,7 @@ function renderPrjDevices(){
   const setFilter=f=>{prjFilter=f;renderPrjDevices();renderList(applyPrjFilter(PRJ_ALL))};
   const all=mk('todos',()=>setFilter('all'));all.classList.toggle('on',prjFilter==='all');D.append(all);
   const local=mk('este PC',()=>setFilter('local'));local.classList.toggle('on',prjFilter==='local');D.append(local);
-  KNOWN_DEVICES.filter(d=>d.token).forEach(d=>{
+  KNOWN_DEVICES.filter(d=>d.token&&!d.relay).forEach(d=>{
     const b=mk(d.hostname||d.dnsName,()=>setFilter(d.dnsName));
     b.classList.toggle('on',prjFilter===d.dnsName);
     D.append(b);
@@ -739,15 +739,15 @@ $('#centralorders').onclick=$('#centralcont').onclick=()=>show('orders');
 $('#quickorders').onclick=()=>show('orders');
 $('#quickbots').onclick=()=>show('bots');
 $('#quicklive').onclick=()=>{
-  const d=(KNOWN_DEVICES||[]).find(x=>x.dnsName===devMachine);
-  const m=devMachine==='local'?'local':((d&&d.dnsName)||devMachine);
+  const d=(KNOWN_DEVICES||[]).find(x=>devId(x)===devMachine);
+  const m=devMachine==='local'?'local':devMachine;
   openLive(m,devMachine==='local'?(SELF_NAME||'este PC'):((d&&d.hostname)||devMachine));
 };
 $('#quickupdate').onclick=async e=>{
   const b=e.currentTarget;b.disabled=true;b.textContent='atualizando…';
   try{
-    const list=(KNOWN_DEVICES||[]).filter(d=>d.online&&d.dnsName);
-    for(const d of list){try{await call('POST','/api/check-updates',{dnsName:d.dnsName})}catch{}}
+    const list=(KNOWN_DEVICES||[]).filter(d=>d.online&&(d.dnsName||d.relay));
+    for(const d of list){try{await call('POST','/api/check-updates',d.relay?{machine:d.hostname}:{dnsName:d.dnsName})}catch{}}
     await call('POST','/api/check-updates',{});
     b.textContent='✓ iniciado';
   }catch(err){alert(err.message||err);b.textContent='↻ Atualizar PCs'}
@@ -778,7 +778,7 @@ function pollThink(){
 const DEV_ICON='<svg class="dicon" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="2.5" y="4" width="19" height="13" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M8 20h8M12 17v3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
 const loadDevices=()=>{try{return JSON.parse(localStorage.forge_devices||'[]')}catch{return[]}};
 const saveDevices=arr=>localStorage.forge_devices=JSON.stringify(arr);
-const openDevice=d=>location.href='https://'+d.dnsName+'/#t='+encodeURIComponent(d.token)+'&project='+encodeURIComponent(localStorage.forge_project||'sploit');
+const openDevice=d=>{if(!d.dnsName&&d.relay){switchDevice(devId(d));return}location.href='https://'+d.dnsName+'/#t='+encodeURIComponent(d.token)+'&project='+encodeURIComponent(localStorage.forge_project||'sploit')};
 function renameDevice(d){
   if(!d.token){sheet(h('b',0,'sem token salvo'),h('div','mu','pareie com o token deste dispositivo primeiro (abaixo) antes de renomear.'),mk('cancelar',closeSheet));return}
   const i=h('input');i.value=d.hostname||d.dnsName;i.placeholder='nome deste dispositivo';
@@ -788,12 +788,13 @@ function renameDevice(d){
     // o nome é dono de quem é renomeado, não de quem está olhando -- repassa
     // pro device certo (server.js proxya com o token dele) em vez de só
     // guardar uma etiqueta local que não aparece quando troca de PC.
-    try{await call('PUT','/api/device-name',{name:v,dnsName:d.dnsName});closeSheet();await refreshDevices()}
+    try{await call('PUT','/api/device-name',{name:v,dnsName:d.dnsName,machine:d.relay?d.hostname:undefined});closeSheet();await refreshDevices();if(d.relay)setTimeout(refreshDevices,1500)}
     catch(e){go.textContent='salvar';go.disabled=false;alert(e.message)}
   },'go');
   sheet(h('b',0,'renomear dispositivo'),i,go,mk('cancelar',closeSheet));
 }
-function mergeDevices(online,known){
+const devId=d=>(d&&(d.dnsName||d.hostname))||'';
+function mergeDevices(online,known,mesh){
   const byDns={};
   online.forEach(p=>{if(p.dnsName)byDns[p.dnsName]={hostname:p.hostname,dnsName:p.dnsName,online:true,pilot:p.pilot===true}});
   // /api/known-devices -- cada Sploit-Forge se anuncia sozinho pros outros
@@ -814,18 +815,29 @@ function mergeDevices(online,known){
     const prev=byDns[d.dnsName];
     byDns[d.dnsName]=Object.assign({hostname:d.hostname,dnsName:d.dnsName,online:false},prev,{token:(prev&&prev.token)||d.token});
   });
+  // bots relay (sem Tailscale): identidade = hostname; online vem do /api/mesh.
+  (mesh||[]).filter(m=>m.relay&&m.hostname).forEach(m=>{
+    byDns['relay:'+m.hostname]={hostname:m.hostname,dnsName:'',relay:true,relayVia:m.relayVia||'',online:m.online===true,token:m.token||'',pilot:false};
+  });
+  (known||[]).filter(d=>d.relay&&d.hostname).forEach(d=>{
+    const k='relay:'+d.hostname;
+    if(!byDns[k])byDns[k]={hostname:d.hostname,dnsName:'',relay:true,relayVia:d.relayVia||'',online:false,token:d.token||'',pilot:false};
+    else{byDns[k].token=byDns[k].token||d.token;byDns[k].relayVia=byDns[k].relayVia||d.relayVia||''}
+  });
   return Object.values(byDns);
 }
 // grid na tela Dispositivos -- toque = ação principal (entrar/colar token),
 // segurar = menu (renomear/atualizar). Pareamento (QR) ficou só pra parear
 // um aparelho novo; gerenciar device já conhecido é tudo aqui agora.
 function openDeviceMenu(d){
+  const id=devId(d);
   const nodes=[h('b',0,d.hostname||d.dnsName),mk('✎ renomear',()=>{closeSheet();renameDevice(d)})];
   if(d.token){
-    nodes.push(mk('↻ atualizar',e=>checkUpdates(e.target,d.dnsName)));
-    nodes.push(mk('ao vivo (webcam)',()=>{closeSheet();openLive(d.dnsName,d.hostname||d.dnsName)}));
-    nodes.push(mk('ouvir (microfone)',()=>{closeSheet();openAudio(d.dnsName,d.hostname||d.dnsName)}));
-    nodes.push(mk('entrar → (abre o link dele, pra terminal de verdade)',()=>{closeSheet();openDevice(d)},'go'));
+    nodes.push(mk('↻ atualizar',e=>checkUpdates(e.target,d.relay?d.hostname:d.dnsName)));
+    nodes.push(mk('ao vivo (webcam)',()=>{closeSheet();openLive(id,d.hostname||d.dnsName)}));
+    nodes.push(mk('ouvir (microfone)',()=>{closeSheet();openAudio(id,d.hostname||d.dnsName)}));
+    nodes.push(mk('📁 arquivos (navegar/baixar/enviar)',()=>{closeSheet();brMachine=id;show('browse');renderExDevices();goHome()}));
+    if(!d.relay)nodes.push(mk('entrar → (abre o link dele, pra terminal de verdade)',()=>{closeSheet();openDevice(d)},'go'));
   }
   nodes.push(mk('cancelar',closeSheet));
   sheet(...nodes);
@@ -1076,9 +1088,9 @@ function renderDeviceStrip(all){
   all.forEach(d=>{
     const c=h('div','chip'),dd=h('span','d '+(d.online?'on':''));
     c.append(dd,document.createTextNode(d.hostname||d.dnsName));
-    c.classList.toggle('active',devMachine===d.dnsName);
+    c.classList.toggle('active',devMachine===devId(d));
     if(d.token){
-      c.onclick=()=>switchDevice(d.dnsName);
+      c.onclick=()=>switchDevice(devId(d));
       wireHold(c,()=>openDeviceMenu(d));
     }else{
       c.onclick=()=>{
@@ -1099,9 +1111,9 @@ function renderPcBar(all){
   self.onclick=()=>switchDevice('local');
   list.append(self);
   (all||[]).filter(d=>d.online&&d.token).forEach(d=>{
-    const b=h('button','pcb'+(devMachine===d.dnsName?' active':''));
+    const b=h('button','pcb'+(devMachine===devId(d)?' active':''));
     b.append(h('span','d'),document.createTextNode((d.pilot?'◆ ':'')+(d.hostname||d.dnsName)));
-    b.onclick=()=>switchDevice(d.dnsName);
+    b.onclick=()=>switchDevice(devId(d));
     list.append(b);
   });
 }
@@ -1116,7 +1128,7 @@ async function openPilotPicker(){
   const here=location.hostname;
   const rows=[h('b',0,'qual piloto usar')];
   rows.push(h('div','mu','o piloto abre o app inteiro (terminal, chat, projetos). Os bots só respondem comandos.'));
-  const pilots=list.filter(d=>d.pilot);
+  const pilots=list.filter(d=>d.pilot&&d.dnsName);
   (pilots.length?pilots:list).forEach(d=>{
     const isHere=d.self||d.dnsName===here;
     const b=mk((d.hostname||d.dnsName)+(isHere?' · atual':''),()=>{
@@ -1256,9 +1268,9 @@ function renderBots(){
     row.append(h('b',0,(d.hostname||d.dnsName)+(d.pilot?' · piloto':' · bot')));
     row.append(h('div','mu',d.online?'online':'offline'));
     const work=h('button','tag','trabalhar aqui');
-    work.onclick=()=>{if(d.token&&d.pilot){openDevice(d)}else{switchDevice(d.dnsName);show('home')}};
+    work.onclick=()=>{if(d.token&&d.pilot){openDevice(d)}else{switchDevice(devId(d));show('home')}};
     const order=h('button','tag','fazer pedido');
-    order.onclick=()=>{switchDevice(d.dnsName);show('orders')};
+    order.onclick=()=>{switchDevice(devId(d));show('orders')};
     row.append(work,order);L.append(row);
   });
 }
@@ -1364,12 +1376,13 @@ $('#setupdate').onclick=async()=>{const b=$('#setupdate');b.disabled=true;b.text
 $('#setcli').onclick=async()=>{try{const c=await api('/api/coordinator-cli');const cli=c.cli==='claude'?'opencode':'claude';await call('PUT','/api/coordinator-cli',{cli});paintCli()}catch(e){alert(e.message||e)}};
 let KNOWN_DEVICES=[]; // cache pro dock de arrastar-e-soltar (Fase 5) -- não refaz fetch a cada gesto
 async function refreshDevices(){
-  let online=[],known=[];
+  let online=[],known=[],mesh=[];
   if(!DEMO){
     try{online=await api('/api/peers')}catch{}
     try{known=await api('/api/known-devices')}catch{}
+    try{mesh=await api('/api/mesh')}catch{}
   }
-  const all=mergeDevices(online,known);
+  const all=mergeDevices(online,known,mesh);
   KNOWN_DEVICES=all;
   renderDeviceStrip(all);
   renderPcBar(all);
@@ -1379,7 +1392,7 @@ async function refreshDevices(){
   if(!appliedSavedMachine){
     appliedSavedMachine=true;
     const saved=localStorage.forge_machine;
-    if(saved&&saved!=='local'&&all.some(d=>d.dnsName===saved))switchDevice(saved);
+    if(saved&&saved!=='local'&&all.some(d=>devId(d)===saved))switchDevice(saved);
   }
 }
 // qual PC está sendo mostrado no topo (CPU/RAM/uptime) -- trocar não navega
@@ -1501,7 +1514,7 @@ function openMenu(p){
 // que já vive em outro device (transferProjectTo em mcp-coordinator.js
 // resolve a origem certa pelo token daquele device, não pelo desta aqui).
 function sendToDevice(p){
-  const devs=KNOWN_DEVICES.filter(d=>d.token&&d.dnsName!==p.machine);
+  const devs=KNOWN_DEVICES.filter(d=>d.token&&d.dnsName&&!d.relay&&d.dnsName!==p.machine);
   if(!devs.length){sheet(h('b',0,'nenhum outro dispositivo disponível'),h('div','mu','veja a aba Pareamento'),mk('cancelar',closeSheet));return}
   const nodes=[h('b',0,'mover "'+p.name+'" para…')];
   devs.forEach(d=>{
@@ -1548,7 +1561,7 @@ function renameSelf(){
 // a checagem começou.
 async function checkUpdates(btn,dnsName){
   const original=btn.textContent;btn.textContent='verificando…';btn.disabled=true;
-  try{await call('POST','/api/check-updates',dnsName?{dnsName}:{});btn.textContent='✓ iniciado';setTimeout(()=>{btn.textContent=original;btn.disabled=false},4000)}
+  const updBody=!dnsName?{}:(KNOWN_DEVICES.some(x=>x.relay&&x.hostname===dnsName)?{machine:dnsName}:{dnsName});try{await call('POST','/api/check-updates',updBody);btn.textContent='✓ iniciado';setTimeout(()=>{btn.textContent=original;btn.disabled=false},4000)}
   catch(e){btn.textContent=original;btn.disabled=false;alert(e.message)}
 }
 // segurar o chip de "este PC" na faixa da Central abre isto -- mesma ideia
@@ -1595,7 +1608,7 @@ async function useAsProject(p){
 // seria arriscado demais. Só disponível navegando "este PC" (brGo decide).
 async function sendFileDrop(entry,hostname){
   await call('POST','/api/files/send',{path:entry.path,toMachine:hostname});
-  const dev=KNOWN_DEVICES.find(x=>x.dnsName===hostname);
+  const dev=KNOWN_DEVICES.find(x=>devId(x)===hostname);
   alert('"'+entry.name+'" enviado para '+(dev?(dev.hostname||dev.dnsName):hostname));
 }
 // segurar sem arrastar = menu (baixar / usar como projeto) -- usado só
@@ -1689,8 +1702,9 @@ function renderExDevices(){
   local.classList.toggle('on',brMachine==='local');
   D.append(local);
   KNOWN_DEVICES.filter(d=>d.token).forEach(d=>{
-    const b=mk(d.hostname||d.dnsName,()=>switchMachine(d.dnsName));
-    b.classList.toggle('on',brMachine===d.dnsName);
+    const id=devId(d);
+    const b=mk((d.hostname||d.dnsName)+(d.relay?' (relay)':''),()=>switchMachine(id));
+    b.classList.toggle('on',brMachine===id);
     D.append(b);
   });
 }
