@@ -995,6 +995,30 @@ const srv = http.createServer(async (req, res) => {
     const r = applyAnnounce(b);
     return send('application/json', JSON.stringify(r), r.error ? 400 : 200);
   }
+  // --- Instalador do bot relay (bootstrap do Digispark) -------------------
+  // GET /relay/install.ps1?t=<token> devolve um .ps1 pronto que instala o
+  // bot relay (sem Tailscale) usando a chave/porta deste gateway. O token
+  // fica em install-token.txt ao lado deste arquivo (nunca no repo);
+  // sem o arquivo a rota responde 404. E isso que o Digispark digita.
+  if (u.pathname === '/relay/install.ps1' && req.method === 'GET') {
+    let instTok = '';
+    try { instTok = fs.readFileSync(path.join(__dirname, 'install-token.txt'), 'utf8').trim(); } catch {}
+    if (!instTok || !safeEq(String(u.searchParams.get('t') || ''), instTok)) return send('text/plain', 'not found', 404);
+    const dns = await getSelfDns();
+    if (!dns) return send('text/plain', 'sem tailscale status', 503);
+    const home = RELAY_SHARED_PORT ? (dns + ':' + RELAY_SHARED_PORT + '/relay') : (dns + ':' + RELAY_PORT);
+    const ps = [
+      '$ErrorActionPreference = "Stop"',
+      'Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force',
+      '[Net.ServicePointManager]::SecurityProtocol = 3072',
+      '$u = "https://github.com/Sploit23/sploit/raw/refs/heads/dev/packages/opencode/src/cli/cmd/forge/app/win-native-install.ps1"',
+      '$f = Join-Path $env:TEMP "forge-bot-install.ps1"',
+      'Invoke-WebRequest -Uri ($u + "?v=" + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) -OutFile $f -UseBasicParsing',
+      '& $f -RelayHome "' + home + '" -RelayKey "' + RELAY_KEY + '"',
+      ''
+    ].join('\r\n');
+    return send('text/plain; charset=utf-8', ps);
+  }
   // --- Portal de Arquivos público (/portal/<token>/...) ---
   // Bloco PRÓPRIO, nunca dentro do /api/*: a única credencial aqui é o token
   // da URL, comparado só com PORTAL_TOKEN. Um link do Portal não abre rota
@@ -3239,7 +3263,7 @@ async function operatorPrompt(t) {
     'Ao terminar um trabalho que mudou código num projeto com git+remote: comite e dê `git push`, e reescreva o ".sploit-handoff.md" dele (data/hora, o que foi feito, estado atual, próximo passo) via write_file -- é assim que a pessoa continua o mesmo projeto de outro PC/engine depois.',
     'Existe também uma memória da malha, compartilhada entre TODOS os projetos (não só um): "MESH_MEMORY.md" na raiz do projeto "sploit" (ache com list_projects). Antes de agir em algo que pareça uma convenção/limitação/peculiaridade que vale além deste pedido específico (API externa, hardware de algum PC, etc.), dá uma olhada lá; se aprender algo assim, acrescenta uma linha curta nele via edit_file (nunca reescreva o arquivo inteiro).',
     'Regras: execute as ferramentas de verdade antes de responder; pra diagnóstico use comandos de leitura (serviços, logs, fila de impressão, eventos); corrija quando for seguro.',
-    'Se pra completar o pedido você precisar fazer algo IRREVERSÍVEL numa máquina real (apagar, reinstalar, reiniciar, mexer em rede/senha, ou qualquer coisa difícil de desfazer): NÃO faça -- em vez disso, termine sua resposta com uma linha exatamente assim: "AGUARDA_APROVACAO: <pergunta objetiva de sim/não sobre o que você quer fazer>". Isso pausa o pedido e pede autorização da pessoa antes de continuar (ela recebe push e aprova/nega do celular). Use isso só quando for de verdade irreversível; pra tudo que for seguro (diagnóstico, configuraç��o, correção, leitura), já execute sem perguntar.',
+    'Se pra completar o pedido você precisar fazer algo IRREVERSÍVEL numa máquina real (apagar, reinstalar, reiniciar, mexer em rede/senha, ou qualquer coisa difícil de desfazer): NÃO faça -- em vez disso, termine sua resposta com uma linha exatamente assim: "AGUARDA_APROVACAO: <pergunta objetiva de sim/não sobre o que você quer fazer>". Isso pausa o pedido e pede autorização da pessoa antes de continuar (ela recebe push e aprova/nega do celular). Use isso só quando for de verdade irreversível; pra tudo que for seguro (diagnóstico, configuração, correção, leitura), já execute sem perguntar.',
     'No fim (quando não precisar de aprovação), responda em no máximo 6 linhas: o que encontrou, o que fez e o que falta.',
   ].filter(Boolean).join('\n');
 }
