@@ -1261,7 +1261,9 @@ const srv = http.createServer(async (req, res) => {
           return J({ status: 400, data: { error: 'rpc desconhecido: ' + rpc } });
         const payload = b.payload && typeof b.payload === 'object' ? b.payload : {};
         const timeoutMs = Math.max(5000, Math.min(+b.timeoutMs || 20000, 630000));
-        return J(await relayBotRpc(botWs, rpc, payload, timeoutMs));
+        const rr = await relayBotRpc(botWs, rpc, payload, timeoutMs);
+        if (rpc === 'device-name') relayApplyRename(dev, payload, rr);
+        return J(rr);
       }
       if (u.pathname === '/api/relay-bots' && req.method === 'GET') return J([...RELAY_BOTS.keys()]);
       if (u.pathname === '/api/mesh' && req.method === 'GET') {
@@ -2532,6 +2534,19 @@ function relayBotRpc(botWs, rpc, payload, timeoutMs) {
     catch (e) { clearTimeout(timer); botWs._rpc.delete(id); resolve({ status: 503, data: { error: String(e.message || e).slice(0, 200) } }); }
   });
 }
+function relayApplyRename(dev, payload, rr) {
+  if (!dev || !dev.relay || !rr || rr.status < 200 || rr.status >= 300 || !rr.data || !rr.data.ok || !payload || !payload.name) return;
+  if (!KNOWN.includes(dev)) return; // entrada j\u00e1 substitu\u00edda por announce/push (outro piloto aplicou antes)
+  const nn = String(payload.name).trim().slice(0, 64);
+  if (!nn || nn === dev.hostname) return;
+  const oldName = dev.hostname;
+  for (const [h, w] of [...RELAY_BOTS]) if (h === oldName) { RELAY_BOTS.delete(h); RELAY_BOTS.set(nn, w); }
+  KNOWN = KNOWN.filter(k => k === dev || !(k.relay && k.hostname === nn));
+  dev.hostname = nn;
+  dev.announcedAt = Date.now();
+  try { saveKnown() } catch {}
+  if (RELAY_BOTS.has(nn)) void pushRelayDevicesToPeers();
+}
 async function relayDeviceCall(dev, rpc, payload, timeoutMs) {
   if (!dev || !dev.relay) return null;
   let rr = null;
@@ -2553,20 +2568,7 @@ async function relayDeviceCall(dev, rpc, payload, timeoutMs) {
     }
   }
   if (!rr) rr = { status: 503, data: { error: 'bot relay offline (canal n\u00e3o est\u00e1 aberto agora)' } };
-  // renomear bot relay: atualiza o nome aqui (gateway e/ou peer) na mesma
-  // hora, sem derrubar o canal WS -- o bot n\u00e3o precisa reconectar.
-  if (rpc === 'device-name' && rr.status >= 200 && rr.status < 300 && rr.data && rr.data.ok && payload && payload.name) {
-    const nn = String(payload.name).trim().slice(0, 64);
-    if (nn && nn !== dev.hostname) {
-      const oldName = dev.hostname;
-      for (const [h, w] of [...RELAY_BOTS]) if (h === oldName) { RELAY_BOTS.delete(h); RELAY_BOTS.set(nn, w); }
-      KNOWN = KNOWN.filter(k => k === dev || !(k.relay && k.hostname === nn));
-      dev.hostname = nn;
-      dev.announcedAt = Date.now();
-      try { saveKnown() } catch {}
-      if (RELAY_BOTS.has(nn)) void pushRelayDevicesToPeers();
-    }
-  }
+  if (rpc === 'device-name') relayApplyRename(dev, payload, rr);
   return rr;
 }
 async function pushRelayDevicesTo(peer, selfDnsArg) {
@@ -3237,7 +3239,7 @@ async function operatorPrompt(t) {
     'Ao terminar um trabalho que mudou código num projeto com git+remote: comite e dê `git push`, e reescreva o ".sploit-handoff.md" dele (data/hora, o que foi feito, estado atual, próximo passo) via write_file -- é assim que a pessoa continua o mesmo projeto de outro PC/engine depois.',
     'Existe também uma memória da malha, compartilhada entre TODOS os projetos (não só um): "MESH_MEMORY.md" na raiz do projeto "sploit" (ache com list_projects). Antes de agir em algo que pareça uma convenção/limitação/peculiaridade que vale além deste pedido específico (API externa, hardware de algum PC, etc.), dá uma olhada lá; se aprender algo assim, acrescenta uma linha curta nele via edit_file (nunca reescreva o arquivo inteiro).',
     'Regras: execute as ferramentas de verdade antes de responder; pra diagnóstico use comandos de leitura (serviços, logs, fila de impressão, eventos); corrija quando for seguro.',
-    'Se pra completar o pedido você precisar fazer algo IRREVERSÍVEL numa máquina real (apagar, reinstalar, reiniciar, mexer em rede/senha, ou qualquer coisa difícil de desfazer): NÃO faça -- em vez disso, termine sua resposta com uma linha exatamente assim: "AGUARDA_APROVACAO: <pergunta objetiva de sim/não sobre o que você quer fazer>". Isso pausa o pedido e pede autorização da pessoa antes de continuar (ela recebe push e aprova/nega do celular). Use isso só quando for de verdade irreversível; pra tudo que for seguro (diagnóstico, configuração, correção, leitura), já execute sem perguntar.',
+    'Se pra completar o pedido você precisar fazer algo IRREVERSÍVEL numa máquina real (apagar, reinstalar, reiniciar, mexer em rede/senha, ou qualquer coisa difícil de desfazer): NÃO faça -- em vez disso, termine sua resposta com uma linha exatamente assim: "AGUARDA_APROVACAO: <pergunta objetiva de sim/não sobre o que você quer fazer>". Isso pausa o pedido e pede autorização da pessoa antes de continuar (ela recebe push e aprova/nega do celular). Use isso só quando for de verdade irreversível; pra tudo que for seguro (diagnóstico, configuraç��o, correção, leitura), já execute sem perguntar.',
     'No fim (quando não precisar de aprovação), responda em no máximo 6 linhas: o que encontrou, o que fez e o que falta.',
   ].filter(Boolean).join('\n');
 }
