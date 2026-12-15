@@ -996,14 +996,15 @@ const srv = http.createServer(async (req, res) => {
     return send('application/json', JSON.stringify(r), r.error ? 400 : 200);
   }
   // --- Instalador do bot relay (bootstrap do Digispark) -------------------
-  // GET /relay/install.ps1?t=<token> devolve um .ps1 pronto que instala o
+  // GET /relay/install/<token>.ps1 devolve um .ps1 pronto que instala o
   // bot relay (sem Tailscale) usando a chave/porta deste gateway. O token
   // fica em install-token.txt ao lado deste arquivo (nunca no repo);
   // sem o arquivo a rota responde 404. E isso que o Digispark digita.
-  if (u.pathname === '/relay/install.ps1' && req.method === 'GET') {
+  const instM = u.pathname.match(/^\/relay\/install\/([a-f0-9]{16})\.ps1$/);
+  if (instM && req.method === 'GET') {
     let instTok = '';
     try { instTok = fs.readFileSync(path.join(__dirname, 'install-token.txt'), 'utf8').trim(); } catch {}
-    if (!instTok || !safeEq(String(u.searchParams.get('t') || ''), instTok)) return send('text/plain', 'not found', 404);
+    if (!instTok || !safeEq(instM[1], instTok)) return send('text/plain', 'not found', 404);
     const dns = await getSelfDns();
     if (!dns) return send('text/plain', 'sem tailscale status', 503);
     const home = RELAY_SHARED_PORT ? (dns + ':' + RELAY_SHARED_PORT + '/relay') : (dns + ':' + RELAY_PORT);
