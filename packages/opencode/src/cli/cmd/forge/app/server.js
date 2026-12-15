@@ -274,11 +274,12 @@ function applyAnnounce(b) {
   const token = String(b.token || '').trim();
   const lanIp = String(b.lanIp || '').trim().slice(0, 64);
   const relay = b.relay === true;
+  const relayVia = relay ? String(b.relayVia || '').trim().slice(0, 253) : '';
   if (!hostname || (!relay && !dnsName) || token.length < 16) return { error: 'dados inválidos' };
   const dedupe = d => relay ? d.hostname === hostname && d.relay : d.dnsName === dnsName;
   const old = KNOWN.find(dedupe);
   const isNew = !old;
-  KNOWN = [...KNOWN.filter(d => !dedupe(d)), { hostname, dnsName, token, lanIp: lanIp || old?.lanIp || '', pilot: b.pilot === true || old?.pilot === true, relay, announcedAt: Date.now() }];
+  KNOWN = [...KNOWN.filter(d => !dedupe(d)), { hostname, dnsName, token, lanIp: lanIp || old?.lanIp || '', pilot: b.pilot === true || old?.pilot === true, relay, relayVia: relay ? (relayVia || old?.relayVia || '') : undefined, announcedAt: Date.now() }];
   saveKnown();
   // reciprocidade na hora -- sem isso, um PC novo só aparecia pros outros
   // no próximo ciclo periódico deles (era de 1h), podendo levar até 1h
@@ -286,6 +287,12 @@ function applyAnnounce(b) {
   // GENUINAMENTE novo (senão todo anúncio repetido virava um ping-pong
   // infinito entre dois nós se respondendo um ao outro sem parar).
   if (isNew) void announceToPeers();
+  // manda a lista de bots relay que só ESTA máquina (gateway) alcança pro
+  // piloto que acabou de anunciar -- senão ele nunca saberia que existem
+  // (bot relay não tem Tailscale pra se anunciar sozinho aos outros). Repete
+  // a cada anúncio (5min) pra re-sincronizar quem subiu depois ou perdeu a
+  // entrada; sem RELAY_BOTS aqui (não é gateway) pushRelayDevicesTo sai vazio.
+  if (!relay) void pushRelayDevicesTo({ dnsName, lanIp: lanIp || '' });
   return { ok: true };
 }
 const AGENTS_FILE = path.join(__dirname, 'agents.json');
@@ -1239,6 +1246,9 @@ const srv = http.createServer(async (req, res) => {
         // Autenticado -- só quem já tem token de ALGUM FORGE da rede lê esta lista.
         return J(KNOWN);
       }
+      // bots relay conectados AGORA neste gateway (usado por outros pilotos
+      // da malha pra saber se o bot relay está online -- ver /api/mesh).
+      if (u.pathname === '/api/relay-bots' && req.method === 'GET') return J([...RELAY_BOTS.keys()]);
       if (u.pathname === '/api/mesh' && req.method === 'GET') {
         // lista simples de PCs (esta + todas já anunciadas) com status
         // online/offline AO VIVO -- sonda o /health de cada uma direto, com
@@ -1257,7 +1267,10 @@ const srv = http.createServer(async (req, res) => {
           if (d.self) return { ...d, online: true, ms: 0, updatedAt: getUpdatedAt() };
           // bot relay (sem Tailscale): "online" é o canal /ws dele estar
           // aberto agora -- não dá pra pingar dnsName porque não existe.
-          if (d.relay) { const up = RELAY_BOTS.has(d.hostname); return { ...d, online: up, ms: up ? 0 : null }; }
+          if (d.relay) {
+            const up = RELAY_BOTS.has(d.hostname) || (d.relayVia ? await relayOnlineViaGateway(d) : false);
+            return { ...d, online: up, ms: up ? 0 : null };
+          }
           if (!d.dnsName) return { ...d, online: false, ms: null };
           const t0 = Date.now();
           try {
@@ -1291,6 +1304,13 @@ const srv = http.createServer(async (req, res) => {
         if (b.machine) {
           const dev = KNOWN.find(k => k.dnsName === b.machine || k.hostname === b.machine);
           if (!dev) return J({ error: 'dispositivo não conhecido: ' + b.machine }, 404);
+          // bot relay (sem Tailscale): vai pelo canal /ws dele (ou pelo
+          // gateway que o hospeda), não por https://dnsName.
+          const rr = await relayDeviceCall(dev, 'run', { cmd: b.cmd, cwd: b.cwd, timeout: b.timeout }, Math.min(+b.timeout || 120000, 600000) + 45000);
+          if (rr) {
+            if (rr.status < 200 || rr.status >= 300) return J(rr.data && rr.data.error ? rr.data : { error: 'destino respondeu ' + rr.status }, rr.status >= 400 && rr.status < 600 ? rr.status : 502);
+            return J({ ...rr.data, machine: dev.hostname });
+          }
           try {
             const r = await fetch(`https://${dev.dnsName}/api/run`, {
               method: 'POST',
@@ -1323,6 +1343,11 @@ const srv = http.createServer(async (req, res) => {
         if (b.machine) {
           const dev = KNOWN.find(k => k.dnsName === b.machine || k.hostname === b.machine);
           if (!dev) return J({ error: 'dispositivo não conhecido: ' + b.machine }, 404);
+          const rr = await relayDeviceCall(dev, 'file', { op: b.op, path: b.path, content: b.content, old: b.old, new: b.new, all: b.all }, 75000);
+          if (rr) {
+            if (rr.status < 200 || rr.status >= 300) return J(rr.data && rr.data.error ? rr.data : { error: 'destino respondeu ' + rr.status }, rr.status >= 400 && rr.status < 600 ? rr.status : 502);
+            return J(rr.data);
+          }
           try {
             const r = await fetch(`https://${dev.dnsName}/api/file`, {
               method: 'POST',
@@ -1535,6 +1560,11 @@ const srv = http.createServer(async (req, res) => {
           const dev = KNOWN.find(k => k.dnsName === machine || k.hostname === machine);
           if (!dev) return J({ error: 'dispositivo não conhecido' }, 404);
           const rp = u.searchParams.get('path');
+          const rr = await relayDeviceCall(dev, 'browse', { path: rp || '' }, 20000);
+          if (rr) {
+            if (rr.status < 200 || rr.status >= 300) return J(rr.data && rr.data.error ? rr.data : { error: 'destino respondeu ' + rr.status }, rr.status >= 400 && rr.status < 600 ? rr.status : 502);
+            return J(rr.data);
+          }
           try {
             const r = await fetch(`https://${dev.dnsName}/api/browse${rp ? '?path=' + encodeURIComponent(rp) : ''}`, {
               headers: { Authorization: 'Bearer ' + dev.token },
@@ -2353,8 +2383,14 @@ function botRelayHello(ws, a) {
   ws._projects = Array.isArray(a.projects) ? a.projects.slice(0, 50) : [];
   const pending = new Map(); // id -> ws do piloto esperando essa sessão
   ws._pending = pending;
+  ws._rpc = new Map(); // id -> { resolve, timer } de /api/run, /api/file, /api/browse
   ws.on('message', raw => {
     let m; try { m = JSON.parse(raw); } catch { return; }
+    if (m.t === 'rpc-res') {
+      const q = ws._rpc.get(m.id);
+      if (q) { ws._rpc.delete(m.id); clearTimeout(q.timer); q.resolve({ status: m.status || 200, data: m.data || {} }); }
+      return;
+    }
     const p = pending.get(m.id);
     if (!p || p.readyState !== 1) return;
     if (m.t === 'd') p.send(m.d);
@@ -2364,9 +2400,14 @@ function botRelayHello(ws, a) {
     if (RELAY_BOTS.get(dev.hostname) === ws) RELAY_BOTS.delete(dev.hostname);
     pending.forEach(p => { try { p.close() } catch {} });
     pending.clear();
+    ws._rpc.forEach(q => { clearTimeout(q.timer); q.resolve({ status: 503, data: { error: 'bot relay desconectou' } }); });
+    ws._rpc.clear();
   };
   ws.on('close', cleanup);
   ws.on('error', cleanup);
+  // outros pilotos da malha precisam saber que este bot relay existe (e que
+  // quem alcança é este gateway) -- ver pushRelayDevicesTo.
+  void pushRelayDevicesToPeers();
 }
 let relaySessionSeq = 0;
 // mesma forma de relayWs (pilote abre terminal num device remoto), mas o
@@ -2381,6 +2422,96 @@ function relayThroughBot(ws, botWs, a) {
   ws.on('message', raw => send({ t: 'd', id, d: String(raw) }));
   ws.on('close', () => { botWs._pending.delete(id); send({ t: 'close', id }); });
   ws.on('error', () => { botWs._pending.delete(id); send({ t: 'close', id }); });
+}
+// --- controle remoto de bot relay (sem projeto/Tailscale) --------------------
+// Bot relay só tem UM canal aberto (o WS acima). Até aqui ele só servia pra
+// terminal multiplexado, que exige um projeto cadastrado no bot -- mas um
+// bot headless pode não ter projeto nenhum: é só um PC pra ser controlado.
+// Estas funções levam /api/run, /api/file e /api/browse pelo mesmo WS: direto
+// quando o bot está conectado NESTA máquina (o gateway), ou repassando pro
+// gateway via relayVia quando quem pergunta é outro piloto da malha (ex:
+// Escritório -> Servidor -> bot).
+let relayRpcSeq = 0;
+function relayBotRpc(botWs, rpc, payload, timeoutMs) {
+  return new Promise(resolve => {
+    if (!botWs || botWs.readyState !== 1 || !botWs._rpc) return resolve({ status: 503, data: { error: 'bot relay offline' } });
+    const id = 'q' + (++relayRpcSeq) + '-' + Date.now();
+    const timer = setTimeout(() => {
+      botWs._rpc.delete(id);
+      resolve({ status: 504, data: { error: 'bot relay não respondeu a tempo' } });
+    }, timeoutMs);
+    botWs._rpc.set(id, { resolve, timer });
+    try { botWs.send(JSON.stringify({ t: 'rpc', id, rpc, ...payload })); }
+    catch (e) { clearTimeout(timer); botWs._rpc.delete(id); resolve({ status: 503, data: { error: String(e.message || e).slice(0, 200) } }); }
+  });
+}
+async function relayDeviceCall(dev, rpc, payload, timeoutMs) {
+  if (!dev || !dev.relay) return null;
+  const botWs = RELAY_BOTS.get(dev.hostname);
+  if (botWs) return relayBotRpc(botWs, rpc, payload, timeoutMs);
+  if (dev.relayVia) {
+    const gw = KNOWN.find(k => !k.relay && (k.dnsName === dev.relayVia || k.hostname === dev.relayVia));
+    if (gw && gw.dnsName) {
+      try {
+        if (rpc === 'browse') {
+          const rp = payload && payload.path;
+          const r = await fetch(`https://${gw.dnsName}/api/browse?machine=${encodeURIComponent(dev.hostname)}${rp ? '&path=' + encodeURIComponent(rp) : ''}`, {
+            headers: { Authorization: 'Bearer ' + gw.token },
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+          return { status: r.status, data: await r.json().catch(() => ({})) };
+        }
+        const r = await fetch(`https://${gw.dnsName}/api/${rpc}`, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + gw.token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...payload, machine: dev.hostname }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        return { status: r.status, data: await r.json().catch(() => ({})) };
+      } catch (e) { return { status: 500, data: { error: String(e.message || e).slice(0, 200) } }; }
+    }
+  }
+  return { status: 503, data: { error: 'bot relay offline (canal não está aberto agora)' } };
+}
+async function pushRelayDevicesTo(peer, selfDnsArg) {
+  let selfDns = selfDnsArg || '';
+  if (!selfDns) { try { selfDns = await getSelfDns(); } catch {} }
+  if (!selfDns) return;
+  const urls = [];
+  if (peer && peer.dnsName && peer.dnsName !== selfDns) urls.push(`https://${peer.dnsName}/api/announce`);
+  if (peer && peer.lanIp) urls.push(`http://${peer.lanIp}:${PORT}/api/announce`);
+  if (!urls.length) return;
+  for (const [hostname, ws] of RELAY_BOTS) {
+    if (ws.readyState !== 1) continue;
+    const d = KNOWN.find(k => k.relay && k.hostname === hostname);
+    if (!d) continue;
+    if (d.relayVia !== selfDns) { d.relayVia = selfDns; saveKnown(); }
+    const body = JSON.stringify({ hostname: d.hostname, token: d.token, relay: true, pilot: false, relayVia: selfDns });
+    for (const url of urls) {
+      try { await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(4000) }); break; } catch {}
+    }
+  }
+}
+async function pushRelayDevicesToPeers() {
+  let selfDns = '';
+  try { selfDns = await getSelfDns(); } catch {}
+  if (!selfDns) return;
+  await Promise.all(KNOWN.filter(k => !k.relay && k.dnsName && k.dnsName !== selfDns).map(k => pushRelayDevicesTo(k, selfDns)));
+}
+let relayOnlineCache = { at: 0, key: '', value: new Set() };
+async function relayOnlineViaGateway(dev) {
+  const gw = KNOWN.find(k => !k.relay && (k.dnsName === dev.relayVia || k.hostname === dev.relayVia));
+  if (!gw || !gw.dnsName) return false;
+  const key = gw.dnsName;
+  if (relayOnlineCache.key !== key || Date.now() - relayOnlineCache.at > 3000) {
+    let hosts = [];
+    try {
+      const r = await fetch(`https://${gw.dnsName}/api/relay-bots`, { headers: { Authorization: 'Bearer ' + gw.token }, signal: AbortSignal.timeout(2500) });
+      if (r.ok) hosts = await r.json();
+    } catch {}
+    relayOnlineCache = { at: Date.now(), key, value: new Set(Array.isArray(hosts) ? hosts : []) };
+  }
+  return relayOnlineCache.value.has(dev.hostname);
 }
 // --- fim relay via Servidor ---------------------------------------------------
 
@@ -2447,12 +2578,57 @@ function startRelayClient() {
       up.on('message', raw => {
         let m; try { m = JSON.parse(raw); } catch { return; }
         if (m.t === 'open') {
-          const p = PROJECTS.find(x => x.name === m.project);
           const send = frame => { if (up.readyState === 1) up.send(JSON.stringify(frame)); };
           const fakeWs = makeMuxWs(send, m.id, () => sessionsByid.delete(m.id));
           sessionsByid.set(m.id, fakeWs);
-          if (!p) { fakeWs.send('\r\n\x1b[31m[relay: projeto não encontrado neste bot]\x1b[0m\r\n'); fakeWs.close(); return; }
+          const p = PROJECTS.find(x => x.name === m.project);
+          if (!p) {
+            // bot headless pode não ter projeto nenhum -- "é só um PC pra ser
+            // controlado". Só cai no shell padrão quando NENHUM projeto foi
+            // pedido; projeto com nome errado continua avisando (não esconde erro de digitação).
+            if (String(m.project || '').trim()) {
+              fakeWs.send('\r\n\x1b[31m[relay: projeto não encontrado neste bot]\x1b[0m\r\n');
+              fakeWs.close();
+              return;
+            }
+            sessions.attachWs(fakeWs, { name: 'shell', path: ROOT }, m.mode, m.cols, m.rows, notify);
+            return;
+          }
           sessions.attachWs(fakeWs, p, m.mode, m.cols, m.rows, notify);
+        } else if (m.t === 'rpc') {
+          // /api/run, /api/file e /api/browse de um piloto roteados pelo
+          // gateway: executa localmente no próprio /api deste bot (mesma
+          // lógica/validação de sempre) e devolve o JSON pelo WS.
+          const send = frame => { if (up.readyState === 1) up.send(JSON.stringify(frame)); };
+          (async () => {
+            let res;
+            try {
+              const headers = { Authorization: 'Bearer ' + TOKEN, 'Content-Type': 'application/json' };
+              if (m.rpc === 'run') {
+                const r = await fetch(`http://127.0.0.1:${PORT}/api/run`, {
+                  method: 'POST', headers,
+                  body: JSON.stringify({ cmd: m.cmd, cwd: m.cwd, timeout: m.timeout }),
+                  signal: AbortSignal.timeout(Math.min(+m.timeout || 120000, 600000) + 10000),
+                });
+                res = { status: r.status, data: await r.json().catch(() => ({})) };
+              } else if (m.rpc === 'file') {
+                const r = await fetch(`http://127.0.0.1:${PORT}/api/file`, {
+                  method: 'POST', headers,
+                  body: JSON.stringify({ op: m.op, path: m.path, content: m.content, old: m.old, new: m.new, all: m.all }),
+                  signal: AbortSignal.timeout(60000),
+                });
+                res = { status: r.status, data: await r.json().catch(() => ({})) };
+              } else if (m.rpc === 'browse') {
+                const r = await fetch(`http://127.0.0.1:${PORT}/api/browse${m.path ? '?path=' + encodeURIComponent(m.path) : ''}`, { headers, signal: AbortSignal.timeout(15000) });
+                res = { status: r.status, data: await r.json().catch(() => ({})) };
+              } else {
+                res = { status: 400, data: { error: 'rpc desconhecido: ' + m.rpc } };
+              }
+            } catch (e) {
+              res = { status: 500, data: { error: String(e.message || e).slice(0, 200) } };
+            }
+            send({ t: 'rpc-res', id: m.id, status: res.status, data: res.data });
+          })();
         } else if (m.t === 'd') {
           const s = sessionsByid.get(m.id); if (s) s._emit('message', m.d);
         } else if (m.t === 'close') {
