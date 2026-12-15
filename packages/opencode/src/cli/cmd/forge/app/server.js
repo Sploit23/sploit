@@ -2424,7 +2424,11 @@ function relayWs(ws, a) {
   if (dev.relay) {
     if (RELAY_BOTS.has(dev.hostname)) return relayThroughBot(ws, RELAY_BOTS.get(dev.hostname), a);
     const gw = KNOWN.find(k => !k.relay && (k.dnsName === dev.relayVia || k.hostname === dev.relayVia));
-    if (!gw || !gw.dnsName) { ws.send('\r\n\x1b[31m[relay: bot relay sem gateway conhecido (relayVia vazio)]\x1b[0m\r\n'); return ws.close(); }
+    if (!gw || !gw.dnsName) {
+      if (selfDnsCache.value && dev.relayVia === selfDnsCache.value) ws.send('\r\n\x1b[31m[relay: bot relay offline agora (canal reconectando) -- tente de novo em instantes]\x1b[0m\r\n');
+      else ws.send('\r\n\x1b[31m[relay: bot relay sem gateway conhecido (relayVia vazio)]\x1b[0m\r\n');
+      return ws.close();
+    }
     target = gw.dnsName; token = gw.token;
   }
   if (!target) { ws.send('\r\n\x1b[31m[relay: dispositivo sem endereço]\x1b[0m\r\n'); return ws.close(); }
@@ -2530,9 +2534,10 @@ function relayBotRpc(botWs, rpc, payload, timeoutMs) {
 }
 async function relayDeviceCall(dev, rpc, payload, timeoutMs) {
   if (!dev || !dev.relay) return null;
+  let rr = null;
   const botWs = RELAY_BOTS.get(dev.hostname);
-  if (botWs) return relayBotRpc(botWs, rpc, payload, timeoutMs);
-  if (dev.relayVia) {
+  if (botWs) rr = await relayBotRpc(botWs, rpc, payload, timeoutMs);
+  else if (dev.relayVia) {
     const gw = KNOWN.find(k => !k.relay && (k.dnsName === dev.relayVia || k.hostname === dev.relayVia));
     if (gw && gw.dnsName) {
       try {
@@ -2543,12 +2548,26 @@ async function relayDeviceCall(dev, rpc, payload, timeoutMs) {
           signal: AbortSignal.timeout(timeoutMs + 5000),
         });
         const j = await r.json().catch(() => null);
-        if (j && typeof j.status === 'number') return j;
-        return { status: 502, data: { error: 'gateway respondeu ' + r.status } };
-      } catch (e) { return { status: 500, data: { error: String(e.message || e).slice(0, 200) } }; }
+        rr = (j && typeof j.status === 'number') ? j : { status: 502, data: { error: 'gateway respondeu ' + r.status } };
+      } catch (e) { rr = { status: 500, data: { error: String(e.message || e).slice(0, 200) } }; }
     }
   }
-  return { status: 503, data: { error: 'bot relay offline (canal não está aberto agora)' } };
+  if (!rr) rr = { status: 503, data: { error: 'bot relay offline (canal n\u00e3o est\u00e1 aberto agora)' } };
+  // renomear bot relay: atualiza o nome aqui (gateway e/ou peer) na mesma
+  // hora, sem derrubar o canal WS -- o bot n\u00e3o precisa reconectar.
+  if (rpc === 'device-name' && rr.status >= 200 && rr.status < 300 && rr.data && rr.data.ok && payload && payload.name) {
+    const nn = String(payload.name).trim().slice(0, 64);
+    if (nn && nn !== dev.hostname) {
+      const oldName = dev.hostname;
+      for (const [h, w] of [...RELAY_BOTS]) if (h === oldName) { RELAY_BOTS.delete(h); RELAY_BOTS.set(nn, w); }
+      KNOWN = KNOWN.filter(k => k === dev || !(k.relay && k.hostname === nn));
+      dev.hostname = nn;
+      dev.announcedAt = Date.now();
+      try { saveKnown() } catch {}
+      if (RELAY_BOTS.has(nn)) void pushRelayDevicesToPeers();
+    }
+  }
+  return rr;
 }
 async function pushRelayDevicesTo(peer, selfDnsArg) {
   let selfDns = selfDnsArg || '';
@@ -2709,7 +2728,7 @@ function startRelayClient() {
               } else if (m.rpc === 'device-name') {
                 const r = await fetch(`http://127.0.0.1:${PORT}/api/device-name`, { method: 'PUT', headers, body: JSON.stringify({ name: m.name }), signal: AbortSignal.timeout(10000) });
                 res = { status: r.status, data: await r.json().catch(() => ({})) };
-                if (r.ok) setTimeout(() => { try { if (typeof relayKick === 'function') relayKick(); } catch {} }, 200);
+                // (sem kick: o gateway/peer renomeiam na hora em relayDeviceCall)
               } else if (m.rpc === 'download') {
                 const r = await fetch(`http://127.0.0.1:${PORT}/api/download?path=${encodeURIComponent(String(m.path || ''))}`, { headers, signal: AbortSignal.timeout(60000) });
                 if (!r.ok) {
