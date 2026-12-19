@@ -679,7 +679,7 @@ const server = http.createServer(async (req, res) => {
         if (!titulo) return sendJson(res, 400, { ok: false, erro: 'título vazio' });
         try {
           const j = await oc('PATCH', `/api/session/${sid}`, { title: titulo });
-          return sendJson(res, 200, { ok: true, data: mapSession(j.data || { id: sid, title: titulo }) });
+          return sendJson(res, 200, { ok: true, data: mapSession((j && j.data) || { id: sid, title: titulo }) });
         } catch (e) {
           return sendJson(res, e.status || 502, { ok: false, erro: String(e.message || e) });
         }
