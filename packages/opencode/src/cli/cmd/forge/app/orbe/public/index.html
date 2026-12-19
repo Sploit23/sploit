@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#020407">
+  <meta name="description" content="Orbe — o assistente do SploitForge. Converse, veja os PCs da malha e os projetos.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Orbe">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <title>Orbe · SploitForge</title>
+</head>
+<body>
+  <div id="login" class="login hidden" role="dialog" aria-modal="true" aria-label="Entrar no Orbe">
+    <div class="login-card">
+      <div class="login-logo">O</div>
+      <div class="login-title">Orbe<span> · SploitForge</span></div>
+      <div class="login-sub">âncora no Servidor · acesso privado</div>
+      <form id="loginForm" autocomplete="off">
+        <input id="loginToken" type="password" placeholder="Token ou link do QR" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Token do SploitForge">
+        <button type="submit" id="loginGo">entrar</button>
+      </form>
+      <div class="login-err" id="loginErr" aria-live="polite"></div>
+    </div>
+  </div>
+
+  <div id="app" class="app">
+    <aside class="sidebar" id="sidebar" aria-label="Conversas, PCs e projetos da malha">
+      <div class="side-head">
+        <div class="side-brand">
+          <div class="side-logo">S</div>
+          <div class="side-title"><b>Sploit<span>Forge</span></b><small>Orbe · âncora</small></div>
+        </div>
+        <button class="side-close" id="sideClose" aria-label="Fechar menu">×</button>
+      </div>
+
+      <button class="new-chat" id="newChat" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span>Nova conversa</span>
+      </button>
+
+      <div class="side-scroll" id="sideScroll">
+        <section class="side-section">
+          <div class="side-group"><span>Conversas</span><b id="convCount"></b></div>
+          <div class="conv-list" id="convList"></div>
+        </section>
+
+        <section class="side-section">
+          <div class="side-group"><span>PCs da malha</span><b id="pcCount">…</b></div>
+          <div class="mesh-state" id="meshState">
+            <span class="dot" id="meshDot"></span>
+            <span id="meshStateText">conectando à malha…</span>
+          </div>
+          <div class="pc-list" id="pcList"></div>
+        </section>
+
+        <section class="side-section">
+          <div class="side-group"><span>Projetos da malha</span><b id="projCount"></b></div>
+          <div class="proj-list" id="projList"></div>
+        </section>
+      </div>
+
+      <div class="side-foot">
+        <span class="dot" id="footDot"></span>
+        <span id="footText">Orbe · conectando…</span>
+      </div>
+    </aside>
+    <div class="side-scrim" id="sideScrim"></div>
+
+    <main class="chat" id="chat">
+      <header class="chat-head">
+        <button class="top-button" id="menuButton" type="button" aria-label="Abrir menu: conversas, PCs e projetos">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+        </button>
+        <div class="orb-wrap" id="orbWrap" data-mode="idle" aria-hidden="true">
+          <div class="orb-halo"></div>
+          <canvas id="orb" width="48" height="48"></canvas>
+        </div>
+        <div class="head-text">
+          <b id="chatTitle">Orbe</b>
+          <span id="caption" aria-live="polite">pronto</span>
+        </div>
+        <button class="top-button" id="newChatTop" type="button" aria-label="Nova conversa">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </header>
+
+      <section class="messages" id="messages" aria-live="polite" aria-label="Conversa"></section>
+
+      <footer class="composer-wrap">
+        <div class="chips" id="chips" hidden></div>
+        <form class="composer" id="composer" autocomplete="off">
+          <button type="button" class="comp-btn" id="micButton" aria-label="Falar (ditado por voz)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3m-4 0h8"/></svg>
+          </button>
+          <textarea id="input" rows="1" placeholder="Escreva ou toque no microfone…" enterkeyhint="send" autocapitalize="sentences" spellcheck="false" aria-label="Mensagem"></textarea>
+          <button type="button" class="comp-btn stop" id="stopButton" aria-label="Parar resposta" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
+          </button>
+          <button type="submit" class="comp-btn send" id="sendButton" aria-label="Enviar">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+          </button>
+        </form>
+        <div class="composer-note" id="composerNote" aria-live="polite"></div>
+      </footer>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
