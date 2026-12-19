@@ -319,6 +319,7 @@ body.with-nav #nav{display:flex}
 <nav id="nav">
   <div class="navbrand brand"><b>Sploit-Forge</b></div>
   <button class="navitem" data-go="home">Central</button>
+  <button class="navitem" data-go="projects">Projetos</button>
   <button class="navitem" data-go="bots">Bots</button>
   <button class="navitem" data-go="settings">Ajustes</button>
   <div class="navspacer"></div>
@@ -1501,6 +1502,7 @@ function openMenu(p){
   nodes.push(mk('$ iniciar conversa (foco só neste projeto)',()=>openChat(p)));
   if(remote)nodes.push(mk('↻ nova conversa (zera a sessão)',()=>act(()=>del(p,'session')).then(()=>openChat(p))));
   else nodes.push(mk('↻ nova conversa (zera a sessão)',async()=>{try{await del(p,'session');closeSheet();openTerm(p,'new')}catch(e){alert(e.message)}}));
+  if(!remote)nodes.push(mk('guardar cópia no Servidor (sempre disponível)',()=>doMirror(p)));
   nodes.push(
     mk('■ encerrar sessão (libera RAM)',()=>act(()=>del(p,'session'))),
     mk('➤ mover para outro dispositivo…',()=>sendToDevice(p)),
@@ -1537,14 +1539,45 @@ function confirmDel(p){
     h('div','mu','Encerra as sessões e remove a pasta do PC. Por padrão ela vai para a lixeira (~/.forge-trash) e dá para recuperar.'+(p.dirty?'\n⚠ '+p.dirty+' arquivo(s) sem commit':'')),
     lb,go,mk('cancelar',closeSheet));
 }
+function doMirror(p){
+  const st=h('div','mu','sincronizando com o Servidor…');
+  sheet(h('b',0,'cópia no Servidor: '+p.name),st,mk('fechar',closeSheet));
+  call('POST','/api/projects/'+encodeURIComponent(p.alias||p.name)+'/mirror',{})
+    .then(r=>{
+      if(r.skipped){st.textContent='este já é o Servidor · '+(r.path||'');return}
+      const m=r.mirror||r;
+      st.textContent='ok · '+(r.machine||'Servidor')+' · '+(r.path||'')+(r.commit?' · '+String(r.commit).slice(0,8):'')+(r.warning?' · aviso: '+r.warning:'');
+      refresh();
+    })
+    .catch(e=>{st.textContent='falhou: '+e.message});
+}
 function openNewProjectSheet(){
   const n=h('input'),g=h('input');n.placeholder='nome (letras, números, -)';g.placeholder='url git para clonar (opcional)';
-  const go=mk('criar',()=>{go.textContent='criando…';go.disabled=true;act(()=>call('POST','/api/projects',{name:n.value.trim(),git:g.value.trim()})).then(()=>{go.textContent='criar';go.disabled=false})},'go');
-  sheet(h('b',0,'novo projeto'),n,g,go,mk('cancelar',closeSheet));
+  const cp=h('input');cp.type='checkbox';cp.checked=true;cp.style.cssText='width:auto;margin:0 8px 0 0';
+  const cpLb=h('label','mu');cpLb.style.cssText='display:flex;align-items:center;gap:2px';cpLb.append(cp,'guardar cópia no Servidor (sempre disponível)');
+  const go=mk('criar',async()=>{
+    go.textContent=cp.checked?'criando e enviando pro Servidor…':'criando…';go.disabled=true;
+    try{
+      const r=await call('POST','/api/projects',{name:n.value.trim(),git:g.value.trim(),mirror:cp.checked});
+      closeSheet();await refresh();
+      if(r.mirror&&!r.mirror.ok)alert('Projeto criado, mas a cópia no Servidor falhou: '+r.mirror.error);
+      else if(r.mirror&&r.mirror.warning)alert('Cópia no Servidor: ok. Aviso: '+r.mirror.warning);
+    }catch(e){go.textContent='criar';go.disabled=false;alert(e.message)}
+  },'go');
+  sheet(h('b',0,'novo projeto'),n,g,cpLb,go,mk('cancelar',closeSheet));
 }
-const openNewProjectMenu=()=>sheet(h('b',0,'novo projeto'),mk('criar nova',openNewProjectSheet,'go'),mk('procurar existente',openBrowse),mk('cancelar',closeSheet));
+const openNewProjectMenu=()=>sheet(h('b',0,'novo projeto'),mk('escolher pasta no PC',openBrowse,'go'),mk('criar projeto novo (nome / git)',openNewProjectSheet),mk('cancelar',closeSheet));
 $('#newp').onclick=openNewProjectMenu;
 $('#newp2').onclick=openNewProjectMenu;
+// tecla N = adicionar projeto pelo PC: abre o explorer pra escolher a pasta
+// (em vez de pedir nome/url). Ignora quando está digitando ou com sheet aberta.
+document.addEventListener('keydown',e=>{
+  if(e.ctrlKey||e.metaKey||e.altKey)return;
+  const t=e.target;
+  if(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT'||t.isContentEditable))return;
+  if((e.key!=='n'&&e.key!=='N')||$('#sheet').classList.contains('on'))return;
+  e.preventDefault();openBrowse();
+});
 function renameSelf(){
   const i=h('input');i.value=SELF_NAME||'';i.placeholder='nome desta máquina';
   const go=mk('salvar',async()=>{

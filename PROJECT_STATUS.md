@@ -699,3 +699,97 @@ pra controlar os PCs/pilotos, terminal e IA.
   Apple Team ID, `Xcode.xip`, UDID, USB e confiança no dispositivo.
 - Commit+push autorizados pelo usuário e feitos nesta sessão. O PWA
   novo chega ao celular via auto-update (ou na hora com o botão 🔄).
+
+## Cópia no Servidor + espelho de projetos — 17/12/2026
+
+Pedido do usuário: projeto adicionado no app deve virar um clone no PC
+`Servidor` (sempre ligado), sincronizado com o GitHub, pra qualquer agente
+ler/editar/buildar mesmo com o Escritório desligado. Primeiro piloto:
+o próprio `sploit`. (Feito no Escritório/opencode; alterações locais em
+`app/server.js` e `app/index.html`, ainda NÃO commitadas/push — ver
+`.sploit-handoff.md`.)
+
+- **UI** (`index.html`): sheet "novo projeto" com checkbox "guardar cópia no
+  Servidor (sempre disponível)" (envia `mirror:true`); menu de projeto local
+  com "guardar cópia no Servidor (sempre disponível)"
+  (`POST /api/projects/:alias/mirror`). Erro no espelho não desfaz o projeto
+  local, só avisa.
+- **Rota receptora** (`POST /api/mirror/import`, só no dispositivo
+  `FORGE_MIRROR_DEVICE`, padrão `Servidor`): JSON `{name, git, branch}` →
+  clone/fetch+fast-forward em `MIRROR_ROOT` (`<app>/projects`, ou
+  `FORGE_MIRROR_ROOT`); upload `kind=bundle` → clone/fetch da branch a partir
+  do bundle; upload `kind=zip` → extrai e registra (roda
+  `ensureMcpConfig`/`ensureProjectContinuity` só porque não é git). Tudo
+  registrado em `projects.json` com metadados `mirror`.
+- **Emissor** (`POST /api/projects` com `mirror:true` ou
+  `POST /api/projects/:alias/mirror`): repo git com remote e sem commits à
+  frente → manda JSON pro Servidor clonar/atualizar do GitHub via LAN
+  (`http://<lanIp>:7777`) ou Tailscale; commits locais não enviados ou repo
+  sem remote → `git bundle` (não publica nada); pasta sem git → zip do código
+  (exclui `node_modules`, `.git`, venvs, `.env*`, `.mcp.json`, `opencode.json`).
+- **Git no Windows**: `GIT` resolve `FORGE_GIT` → MinGit portátil em
+  `C:\ProgramData\SploitForge\tools\git\cmd\git.exe` (instalado no Servidor;
+  o Serviço não tem Git no PATH) → Git padrão. `GIT_ENV` força
+  `safe.directory=*` (projetos de outro usuário rodando como SYSTEM).
+- **Pegadinhas**: projeto git recém-clonado/registrado não recebe os arquivos
+  gerados de MCP/handoff (sujariam o working tree); `DELETE ?mode=hard|trash`
+  aceita clones em `MIRROR_ROOT` (antes só `FORGE_ROOT`); pasta com `.git`
+  vazio/corrompido é tratada como não-git (`isGitRepo`); clone existente
+  com tracked modificado, remote/branch diferente ou histórico divergente
+  devolve 409.
+- **Escritório / UI clássica**: com `voz-pwa` instalado, `/` é a UI de voz;
+  agora existe `/classic` (alias `/pc`) servindo o `index.html` clássico e um
+  link "PC · projetos e terminal" no rodapé do menu lateral da voz. Vendor
+  (`xterm.min.js` etc.) do Escritório estava com arquivo de 0 byte/versões
+  antigas — recopiado do repo `dev`.
+- **Auto-update**: `FORGE_PAUSE_UPDATE=1` no `.env` pausa o auto-update
+  remotamente (usado no Servidor enquanto o deploy é manual); o Escritório
+  continua pausado por `LOCAL_VOZ_UI`. Antes de publicar no GitHub, regenerar
+  `assets.ts` (`bun run packages/opencode/script/gen-forge-assets.ts`).
+- **Piloto validado**: `sploit` recriado no Escritório (clone em
+  `C:\Users\Maxx\forge-projects\sploit`, branch `dev`, `aad549c`) e espelhado
+  em `C:\ProgramData\SploitForge\projects\sploit` no Servidor. Bundle
+  (clone/fast-forward/up-to-date), zip com exclusão de `.env*`/`node_modules`
+  e projeto novo vazio com `mirror:true` testados e limpos.
+- **Pendência conhecida**: `Natal_Kiosk` (Escritório, repo `Kiosk_Maxx`,
+  branch `main`, 1 commit local `d454364`/v1.3.36 não publicado) colide com a
+  pasta antiga não-git `C:\ProgramData\SploitForge\projects\Natal_Kiosk` no
+  Servidor — resolver nome/pasta antes de espelhar. Próximo passo do Orb:
+  resolução "projeto ↔ máquina".
+
+### Fechamento 17/12 ? s? o `sploit` no Servidor + projetos vis?veis no Bit
+
+- No Servidor, `C:\ProgramData\SploitForge\projects` ficou s? com `sploit`
+  (clone can?nico); `Desktop`/`PortalEquipe` sa?ram s? da lista (pastas
+  originais intactas), `Kauanne_Natal` e a pasta antiga `Natal_Kiosk` foram
+  apagadas. A pend?ncia de colis?o `Natal_Kiosk`/`Kiosk_Maxx` no Servidor
+  deixou de existir (n?o h? mais pasta no Servidor).
+- `GET /api/all-projects` headless agora devolve os projetos locais
+  (Servidor mostra `sploit` no hub/consultas).
+- Bit (terminal) ganhou a se??o **PROJETOS** (? sploit ? Escritorio ? Servidor ?
+  dev aad549c); UI de voz j? mostra "Projetos na malha" no menu lateral (cache
+  `sploitforge-voz-v10`); UI cl?ssica `/classic` tem nav Projetos.
+
+### 9. Malha s? com sploit + tentativa de atualizar Casa ? 17/12 (fim)
+
+- `FORGE_MESH_PROJECTS=sploit` agora no Escrit?rio e no Servidor (backups
+  `.env.bak-20261217-meshonly`), ambos reiniciados e conferidos: `/api/all-projects`
+  devolve s? `sploit` nos dois. `FMM`/`Natal_Kiosk` sa?ram s? da malha (continuam
+  registrados localmente no Escrit?rio em `projects.json`, pastas `D:\` intactas).
+- **Casa (piloto)**: Tailscale ativo (`100.122.16.88`, DERP ok) mas sem
+  SploitForge/HTTP/SSH/SMB alcan??veis (7777/443/80/22/445/135/3389 fechados) ?
+  n?o deu pra enviar o update nem ajustar o `FORGE_MESH_PROJECTS` de l?.
+  Pendente: quando o app do Casa estiver acess?vel, replicar os arquivos novos
+  (voz-pwa v10, `server.js` com fallback headless, `bit.js` com PROJETOS,
+  `index.html` com nav Projetos) e `FORGE_MESH_PROJECTS=sploit`.
+- **Casa atualizado (17/12, 14:26 UTC)**: VPN/Tailscale voltou; deploy via `/api/file` + `/api/run` a partir do Escrit?rio: `server.js`, `index.html`, `bit.js`, `vendor/*` e `voz-pwa/*` (v10) copiados; `.env` do Casa com `FORGE_MESH_PROJECTS=sploit` (backups `*.bak-20261217-update` no Casa); `safe-restart` ok. Conferido: Casa online/pilot no `/api/mesh`, `/api/all-projects` do Casa mostra s? `sploit` (Escrit?rio + Servidor), `/` = voz, `/classic` = cl?ssico com nav Projetos, `sw.js` v10, auto-update pausado por `voz-pwa`. Projetos locais do Casa (`sploit-codigo-fonte`, `segura`, `Natal_Kiosk_Casa`) preservados no `projects.json` local, fora da malha. Bit do Casa reabriu (4 janelas).
+
+### 10. Combo Freefall-lab + ponte de voz + MCP sploit-forge no Casa — 17/12 (~15:10 UTC)
+
+- **Instalado no Casa como combo único** (`freefall-lab\instalar-combo.ps1`): `C:\Users\Hp\freefall-lab` (fonte `freefall` 0.2.0 editável + `.venv` Python 3.13.3 com `freefall==0.2.0`, `edge-tts==7.4.2`, `mcp==1.30.0`, `pywin32==312`, `mss`, `pillow`), `C:\Users\Hp\Desktop\voz-orb-pwa` (PWA Voice Orb) e `C:\Users\Hp\freefall-lab\opencode-v2` (`@opencode/cli` 2.4.6). O instalador também grava no `C:\Users\Hp\.config\opencode\opencode.jsonc` os MCPs `freefall` (local `freefall.exe mcp`) e `sploit-forge` (remoto `http://127.0.0.1:7777/mcp`, Bearer do `.env` do Casa) juntos — nunca um sem o outro — preservando os providers existentes (`llama.cpp`, `colab`, `venice`, `opencode`) e `agents`. Backup: `opencode.jsonc.bak-instalar-combo`.
+- **Serviços (usuário `Hp`, sessão 1)**: opencode v2 `serve --service` em `http://127.0.0.1:28894` (`C:\Users\Hp\.local\state\opencode\service.json`, versão 2.4.6); ponte `voz\server.mjs` em `127.0.0.1:8790`; brain Freefall em `ws://127.0.0.1:8765/v1/session` (`provider=fake:demo`) + `lab-client.py --mode drive` (via `voz-start.ps1` → `ensureBrain` → `lab-start.ps1`). `/api/mcp`: `freefall connected` e `sploit-forge connected`.
+- **Portabilidade**: `server.mjs`/`lab-client.py`/`lab-start.ps1`/`voz-start.ps1` usam `USERPROFILE`/`PSScriptRoot` (sem caminho fixo do Escritório); `PC_NAME` vem de `device-name.txt` (`Casa`); `SETUP` v4. O node demo estático antigo que ocupava a 8765 desde 29/11 (app do `sploit-codigo-fonte`, sessão Claude) foi parado para o brain real subir.
+- **Rede**: `tailscale serve` no Casa agora tem `/` → 7777 e `:8443` → `http://127.0.0.1:8790` (`https://desktop-tp8bnop-1.tail7ac2b.ts.net:8443/`).
+- **Autostart**: tarefa agendada `SploitForgeVozAutostart` (AtLogOn `DESKTOP-TP8BNOP\Hp`, delay 20s, executa `voz-start.ps1`; idempotente). Tarefas one-off do deploy removidas.
+- **Testes ao vivo pelo HTTPS 8443**: `/` 200 (Voice Orb); `/api/estado` ok/brain true; `/api/tts` 200 `audio/mpeg` (edge-tts pt-BR-FranciscaNeural); "Quanto é 7 vezes 8?" → "56" (0 tools, 3,9s); "Abra o Bloco de Notas e digite exatamente: teste casa combo" → ok (2 tools, 12,9s; inclui `tools.freefall.freefall_observe` via MCP `freefall` + shell SendKeys); "Feche o Bloco de Notas" → ok (1 tool, 7,4s); "Liste as máquinas online na malha Sploit" → 6 online via `sploit-forge_list_devices` (1 tool, 7,3s); "No bot Servidor, rode o comando hostname usando a malha" → `DESKTOP-VAA7RPI` via `sploit-forge_run_command` (1 tool, 2,9s).
+- **Escritório**: ponte de voz reiniciada com o `server.mjs` portátil (8790/8765/28894 ativos; MCPs `freefall`, `memory`, `sploit-forge` conectados). Pendente: testar a PWA no celular com Tailscale ligado (microfone/áudio). Nada foi commitado/enviado ao GitHub.

@@ -61,7 +61,7 @@ const BIT_FACE = [
   C.purple + '  ╰─────────╯' + C.reset,
 ];
 
-let devices = [], tasks = [], agents = [], lastErr = '', paused = false;
+let devices = [], tasks = [], agents = [], projects = [], lastErr = '', paused = false;
 
 async function refresh() {
   if (paused) return;
@@ -69,6 +69,7 @@ async function refresh() {
   catch (e) { lastErr = String(e.message || e).slice(0, 120); }
   try { tasks = await api('/api/tasks'); } catch {}
   try { agents = await api('/api/agents'); } catch {}
+  try { projects = await api('/api/all-projects'); } catch {}
   render();
 }
 
@@ -99,6 +100,40 @@ function render() {
   };
   if (pilots.length) { console.log('  ' + C.dim + 'PILOTOS' + C.reset); pilots.forEach(d => console.log(line(d))); console.log(''); }
   if (bots.length) { console.log('  ' + C.dim + 'BOTS' + C.reset); bots.forEach(d => console.log(line(d))); console.log(''); }
+  // projetos da malha (/api/all-projects -- ja filtrado por FORGE_MESH_PROJECTS,
+  // inclui o clone canonico do Servidor): um por nome, com as maquinas onde vive
+  // e o branch/commit da copia sincronizada. ◆ = tem copia no Servidor.
+  if (projects.length) {
+    const groups = new Map();
+    for (const p of projects) {
+      const nm = p && (p.name || p.alias);
+      if (!nm) continue;
+      if (!groups.has(nm)) groups.set(nm, { name: nm, entries: [] });
+      groups.get(nm).entries.push(p);
+    }
+    const where = m => {
+      if (!m || m === 'local') { const s = devices.find(d => d.self); return (s && (s.hostname || s.dnsName)) || 'aqui'; }
+      const d = devices.find(x => x.dnsName === m || x.hostname === m);
+      return (d && d.hostname) || String(m).split('.')[0];
+    };
+    const hasHome = g => (g.entries.some(e => e.mirror && (e.mirror.machine || e.mirror.git || e.mirror.commit)) ? 1 : 0);
+    const list = [...groups.values()].sort((a, b) => (hasHome(b) - hasHome(a)) || a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
+    console.log('  ' + C.dim + 'PROJETOS' + C.reset);
+    list.forEach(g => {
+      const machines = [];
+      for (const e of g.entries) {
+        for (const mm of [e.machine, e.mirror && e.mirror.machine]) {
+          if (!mm) continue;
+          const l = where(mm);
+          if (!machines.includes(l)) machines.push(l);
+        }
+      }
+      const m = g.entries.map(e => e.mirror).find(x => x && (x.commit || x.branch || x.machine));
+      const meta = machines.join(' · ') + (m ? '  ' + [m.branch, String(m.commit).slice(0, 7)].filter(Boolean).join(' ') : '');
+      console.log('  ' + (hasHome(g) ? C.pink + '◆' : C.gray + '◇') + C.reset + (g.name || '?').padEnd(16) + C.dim + meta + C.reset);
+    });
+    console.log('');
+  }
   if (agents.length) {
     console.log('  ' + C.dim + 'AGENTES' + C.reset);
     agents.forEach(a => {
@@ -177,15 +212,52 @@ async function doPair() {
   });
 }
 
+// abre o Explorer do Windows (dialogo nativo de pasta) no PC onde o Bit roda --
+// selecionar a pasta do projeto e o unico passo pra adicionar (o nome sai da
+// propria pasta; sem isso so dava pra digitar nome/url git, o que nao serve
+// pra projeto que ja existe no disco). -EncodedCommand evita problema de
+// quoting/acento e forca UTF-8 na saida (pasta com acento volta certa).
+function pickFolderWin() {
+  return new Promise(resolve => {
+    if (process.platform !== 'win32') return resolve('');
+    const ps = [
+      "$ErrorActionPreference='Stop'",
+      '[Console]::OutputEncoding=[Text.Encoding]::UTF8',
+      'Add-Type -AssemblyName System.Windows.Forms',
+      '$f=New-Object System.Windows.Forms.FolderBrowserDialog',
+      "$f.Description='Escolha a pasta do projeto'",
+      '$f.ShowNewFolderButton=$false',
+      'if($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Out.Write($f.SelectedPath)}',
+    ].join('\n');
+    const enc = Buffer.from(ps, 'utf16le').toString('base64');
+    const p = spawn('powershell.exe', ['-NoProfile', '-STA', '-EncodedCommand', enc], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    p.stdout.on('data', d => { out += d.toString('utf8'); });
+    p.on('error', () => resolve(''));
+    p.on('close', () => resolve(out.trim()));
+  });
+}
+
 async function doNewProject() {
   await withPrompt(async rl => {
-    const name = await new Promise(r => rl.question('nome do projeto (letras, números, -): ', r));
-    if (!name || !name.trim()) return;
-    const git = await new Promise(r => rl.question('url git pra clonar (opcional, enter pra pular): ', r));
-    console.log(C.dim + 'criando...' + C.reset);
-    await api('/api/projects', { method: 'POST', body: JSON.stringify({ name: name.trim(), git: (git || '').trim() }) });
-    console.log(C.ok + 'criado.' + C.reset);
-    await new Promise(r => setTimeout(r, 1000));
+    let dir = '';
+    if (process.platform === 'win32') {
+      console.log(C.dim + 'abrindo o Explorer para escolher a pasta do projeto...' + C.reset);
+      dir = await pickFolderWin();
+      if (!dir) { console.log(C.dim + 'cancelado.' + C.reset); await new Promise(r => setTimeout(r, 800)); return; }
+    } else {
+      dir = (await new Promise(r => rl.question('caminho da pasta do projeto: ', r)) || '').trim();
+      if (!dir) return;
+    }
+    const name = (path.basename(dir).replace(/[^\w-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 40)) || 'projeto';
+    const ans = await new Promise(r => rl.question(`projeto "${name}" (${dir})\nguardar copia no Servidor? [S/n]: `, r));
+    const mirror = !/^n/i.test((ans || '').trim());
+    console.log(C.dim + (mirror ? 'registrando e enviando pro Servidor...' : 'registrando...') + C.reset);
+    const r = await api('/api/projects', { method: 'POST', body: JSON.stringify({ name, path: dir, mirror }) });
+    console.log(C.ok + 'projeto "' + r.name + '" registrado: ' + r.path + C.reset);
+    if (r.mirror && r.mirror.ok) console.log(C.dim + 'copia no Servidor: ' + (r.mirror.machine || 'Servidor') + ' · ' + (r.mirror.path || '') + (r.mirror.action ? ' (' + r.mirror.action + ')' : '') + C.reset);
+    else if (r.mirror) console.log(C.yellow + 'copia no Servidor falhou: ' + (r.mirror.error || '?') + C.reset);
+    await new Promise(r => setTimeout(r, 2200));
   });
 }
 

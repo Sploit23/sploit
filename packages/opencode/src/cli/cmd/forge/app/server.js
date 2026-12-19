@@ -48,6 +48,8 @@ const sessions = require(WIN ? './sessions-native' : './sessions-tmux');
   } catch {}
 })();
 const HEADLESS = !!process.env.FORGE_HEADLESS;
+// pausa manual do auto-update (deploy local/teste em andamento sem push pro GitHub)
+const PAUSE_UPDATE = ['1', 'true', 'yes', 'on'].includes(String(process.env.FORGE_PAUSE_UPDATE || '').toLowerCase());
 let webpush = null, mcpCoordinator = null;
 if (!HEADLESS) {
   try { webpush = require('web-push') } catch {}
@@ -94,6 +96,18 @@ if (WIN) {
 // inteira (serial, um Pedido preso nunca libera o próximo). Força o git a
 // falhar rápido em vez de esperar input que nunca vai vir.
 CHILD_ENV.GIT_TERMINAL_PROMPT = '0';
+CHILD_ENV.GCM_INTERACTIVE = 'never';
+// git portatil (MinGit) em ProgramData\tools\git: o Servico do Windows roda
+// com PATH enxuto e o Servidor nao tem Git instalado no sistema.
+const LOCAL_GIT = path.join(__dirname, 'tools', 'git', 'cmd', 'git.exe');
+const GIT = process.env.FORGE_GIT || (WIN && fs.existsSync(LOCAL_GIT) ? LOCAL_GIT : (WIN && fs.existsSync('C:\\Program Files\\Git\\cmd\\git.exe') ? 'C:\\Program Files\\Git\\cmd\\git.exe' : 'git'));
+if (WIN && fs.existsSync(LOCAL_GIT)) CHILD_ENV.PATH = path.dirname(LOCAL_GIT) + ';' + CHILD_ENV.PATH;
+const GIT_ENV = {
+  ...CHILD_ENV,
+  // projetos de outro usuario (ex: pasta do Maxx registrada via path) nao
+  // podem cair na protecao de "dubious ownership" do git rodando como SYSTEM
+  GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: '*',
+};
 const PS_EXE = WIN ? path.join(CHILD_ENV.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '';
 const NPM_BIN = WIN ? path.join(path.dirname(process.execPath), 'npm.cmd') : 'npm';
 // achado em 25/11: rodando como o Serviço do Windows (LocalSystem), o
@@ -491,7 +505,10 @@ async function notify(projectName, body, url) {
   })));
   if (dead.length) { SUBS = SUBS.filter(s => !dead.includes(s)); saveSubs(); }
 }
-const inRoot = p => path.resolve(p).startsWith(ROOT + path.sep);
+const inRoot = p => {
+  const r = path.resolve(p);
+  return r.startsWith(ROOT + path.sep) || r.startsWith(MIRROR_ROOT + path.sep);
+};
 const readBody = (req, max = 1e5) => new Promise(r => {
   let b = ''; req.on('data', c => { b += c; if (b.length > max) req.destroy(); });
   req.on('end', () => { try { r(JSON.parse(b || '{}')); } catch { r({}); } });
@@ -607,8 +624,8 @@ function cpuPercent() {
 function projectInfo(p) {
   const { alive, snap, last } = sessions.info(p.name);
   let dirty = null; // arquivos sem commit (aviso antes de apagar)
-  try { dirty = execFileSync('git', ['-C', p.path, 'status', '--porcelain'], { encoding: 'utf8' }).split('\n').filter(Boolean).length; } catch {}
-  return { name: p.name, path: p.path, alive, snap, last, dirty };
+  try { dirty = execFileSync(GIT, ['-C', p.path, 'status', '--porcelain'], { encoding: 'utf8', env: GIT_ENV, windowsHide: true }).split('\n').filter(Boolean).length; } catch {}
+  return { name: p.name, path: p.path, alive, snap, last, dirty, mirror: p.mirror || null };
 }
 
 const ICON_GRAD = '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4f7cff"/><stop offset="1" stop-color="#a855f7"/></linearGradient></defs>';
@@ -963,6 +980,323 @@ e.waitUntil(self.registration.showNotification(d.title||'Sploit-Forge',{body:d.b
 self.addEventListener('notificationclick',e=>{e.notification.close();const url=(e.notification.data&&e.notification.data.url)||'/';
 e.waitUntil(clients.matchAll({type:'window'}).then(cs=>{const c=cs.find(x=>x.url.includes(location.origin));if(c){c.navigate(url);return c.focus()}return clients.openWindow(url)}))});`;
 
+// --- copia no Servidor: espelho de projetos (clone canonico sempre ligado) ---
+// O app de qualquer PC manda o projeto pro Servidor (gateway sempre ligado):
+// repo git com remote em dia => o Servidor clona/atualiza direto do GitHub;
+// commits locais ainda nao enviados => git bundle sem publicar nada;
+// pasta sem git => zip do codigo (sem node_modules/venv/.env). O clone
+// fica registrado no projects.json do Servidor e disponivel pra qualquer
+// agente mesmo com o PC de origem desligado.
+const MIRROR_ROOT = path.resolve(process.env.FORGE_MIRROR_ROOT || path.join(__dirname, 'projects'));
+const MIRROR_MAX_BYTES = 300 * 1024 * 1024;
+const MIRROR_ZIP_EXCLUDES = ['node_modules', '.git', '.venv', 'venv', 'venv_*', '__pycache__', '.env', '.env.*', '*.env', '.mcp.json', 'opencode.json', '.DS_Store', 'Thumbs.db', '*.log'];
+const httpErr = (status, message) => Object.assign(new Error(message), { status });
+const validMirrorName = s => /^[\w-]{1,40}$/.test(s);
+const validBranch = s => /^[\w.\/-]{1,80}$/.test(s) && !s.startsWith('-') && !s.includes('..');
+const normGitUrl = u => String(u || '').trim().replace(/\/+$/, '').replace(/\.git$/i, '').toLowerCase();
+function runGit(args, opts = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(GIT, args, { env: GIT_ENV, timeout: opts.timeout || 120000, maxBuffer: 16 * 1024 * 1024, windowsHide: true, ...opts }, (err, stdout, stderr) => {
+      if (err) {
+        const msg = String(stderr || stdout || err.message || err).trim().slice(0, 600);
+        return reject(Object.assign(new Error(msg || 'git falhou'), { code: err.code, stdout, stderr }));
+      }
+      resolve(String(stdout || '').trim());
+    });
+  });
+}
+async function isGitRepo(dir) {
+  if (!fs.existsSync(path.join(dir, '.git'))) return false;
+  try { return (await runGit(['-C', dir, 'rev-parse', '--is-inside-work-tree'])) === 'true'; } catch { return false; }
+}
+async function gitRepoState(dir) {
+  try {
+    if ((await runGit(['-C', dir, 'rev-parse', '--is-inside-work-tree'])) !== 'true') return { git: false };
+  } catch { return { git: false }; }
+  const branch = await runGit(['-C', dir, 'symbolic-ref', '--short', 'HEAD']).catch(() => '');
+  const commit = await runGit(['-C', dir, 'rev-parse', 'HEAD']).catch(() => '');
+  let remote = ''; try { remote = await runGit(['-C', dir, 'remote', 'get-url', 'origin']); } catch {}
+  const dirtyTxt = await runGit(['-C', dir, 'status', '--porcelain', '--untracked-files=no']).catch(() => '');
+  const dirty = dirtyTxt ? dirtyTxt.split(/\r?\n/).filter(Boolean).length : 0;
+  let ahead = 0;
+  if (branch) {
+    try { ahead = parseInt(await runGit(['-C', dir, 'rev-list', '--count', '@{u}..HEAD']), 10) || 0; }
+    catch { try { ahead = parseInt(await runGit(['-C', dir, 'rev-list', '--count', 'HEAD', '--not', '--remotes']), 10) || 0; } catch {} }
+  }
+  return { git: true, branch, commit, remote, dirty, ahead };
+}
+function mirrorHomeDevice() {
+  const want = String(process.env.FORGE_MIRROR_DEVICE || 'Servidor').trim();
+  const selfNames = [getDeviceName(), os.hostname()];
+  const dev = KNOWN.find(k => k.hostname === want || k.dnsName === want);
+  if (selfNames.includes(want) || (dev && selfNames.includes(dev.hostname))) return { dev: dev || { hostname: want }, isSelf: true };
+  if (!dev) return { error: `dispositivo "${want}" não está na lista de conhecidos` };
+  return { dev, isSelf: false };
+}
+async function mirrorHomeBase(dev) {
+  const cands = [];
+  if (dev.lanIp) cands.push(`http://${dev.lanIp}:${PORT}`);
+  if (dev.dnsName && !dev.relay) cands.push(`https://${dev.dnsName}`);
+  for (const base of cands) {
+    try {
+      const r = await fetch(base + '/health', { signal: AbortSignal.timeout(base.startsWith('http:') ? 1500 : 3000) });
+      if (r.ok) return base;
+    } catch {}
+  }
+  return '';
+}
+async function mirrorRequestJson(baseUrl, token, endpoint, payload, timeoutMs = 300000) {
+  let res;
+  try {
+    res = await fetch(baseUrl + endpoint, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) { throw new Error('não consegui falar com o Servidor: ' + String(e.message || e).slice(0, 200)); }
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(j.error || ('Servidor respondeu ' + res.status));
+  return j;
+}
+function uploadMirrorFile(baseUrl, token, params, filePath) {
+  return new Promise((resolve, reject) => {
+    const u = new URL('/api/mirror/import?' + new URLSearchParams(params).toString(), baseUrl);
+    const mod = u.protocol === 'https:' ? require('https') : http;
+    let stat; try { stat = fs.statSync(filePath); } catch (e) { return reject(e); }
+    if (stat.size > MIRROR_MAX_BYTES) return reject(new Error(`pacote do espelho grande demais (${Math.round(stat.size / 1048576)} MB; limite ${Math.round(MIRROR_MAX_BYTES / 1048576)} MB)`));
+    const rq = mod.request(u, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/octet-stream', 'Content-Length': stat.size },
+      timeout: 300000,
+    }, (rs) => {
+      let data = ''; rs.setEncoding('utf8'); rs.on('data', c => data += c);
+      rs.on('end', () => {
+        let j; try { j = JSON.parse(data || '{}'); } catch { return reject(new Error('resposta inválida do Servidor (' + rs.statusCode + ')')); }
+        if (rs.statusCode < 200 || rs.statusCode >= 300) return reject(new Error(j.error || ('Servidor respondeu ' + rs.statusCode)));
+        resolve(j);
+      });
+    });
+    rq.on('timeout', () => rq.destroy(new Error('tempo esgotado enviando o pacote pro Servidor')));
+    rq.on('error', reject);
+    fs.createReadStream(filePath).pipe(rq);
+  });
+}
+function receiveMirrorFile(req, dest, maxBytes) {
+  return new Promise((resolve, reject) => {
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    const out = fs.createWriteStream(dest);
+    let bytes = 0, failed = false;
+    const fail = (status, msg) => {
+      if (failed) return; failed = true;
+      try { req.unpipe(out); } catch {}
+      try { out.destroy(); } catch {}
+      try { req.destroy(); } catch {}
+      fs.rm(dest, { force: true }, () => reject(httpErr(status, msg)));
+    };
+    req.on('data', c => { bytes += c.length; if (bytes > maxBytes) fail(413, 'pacote do espelho grande demais'); });
+    req.on('aborted', () => fail(400, 'envio interrompido'));
+    req.on('error', e => fail(400, 'erro no envio: ' + e.message));
+    out.on('error', e => fail(500, 'erro ao gravar pacote: ' + e.message));
+    out.on('finish', () => { if (!failed) resolve(bytes); });
+    req.pipe(out);
+  });
+}
+function registerMirrorProject(name, dir, meta) {
+  const existing = PROJECTS.find(x => x.name === name);
+  if (existing && path.resolve(existing.path) !== path.resolve(dir)) {
+    throw httpErr(409, `já existe um projeto "${name}" no Servidor em outro caminho: ${existing.path}`);
+  }
+  let p = existing;
+  if (!p) {
+    p = { name, path: dir, mirrored: true };
+    PROJECTS.push(p);
+  }
+  p.mirror = { ...(p.mirror || {}), ...(meta || {}), updatedAt: Date.now() };
+  save();
+  return p;
+}
+function rememberMirror(name, out) {
+  if (!out || !out.ok || out.skipped) return;
+  const p = PROJECTS.find(x => x.name === name);
+  if (!p) return;
+  p.mirror = { machine: out.machine || 'Servidor', path: out.path || '', branch: out.branch || '', commit: out.commit || '', updatedAt: Date.now() };
+  save();
+}
+function mirrorCheckExistingName(name, dir) {
+  const existing = PROJECTS.find(x => x.name === name);
+  if (existing && path.resolve(existing.path) !== path.resolve(dir)) {
+    throw httpErr(409, `nome "${name}" já registrado no Servidor em outro caminho: ${existing.path}`);
+  }
+}
+function gitDirtyCount(dir) {
+  return runGit(['-C', dir, 'status', '--porcelain', '--untracked-files=no']).then(t => t ? t.split(/\r?\n/).filter(Boolean).length : 0).catch(() => 0);
+}
+async function mirrorImportRemote(b) {
+  const name = String(b.name || '').trim();
+  const git = String(b.git || '').trim();
+  const branch = String(b.branch || '').trim();
+  if (!validMirrorName(name)) throw httpErr(400, 'nome inválido');
+  if (!/^(https:\/\/|git@)[\w@.:\/~-]+$/.test(git)) throw httpErr(400, 'url git inválida');
+  if (branch && !validBranch(branch)) throw httpErr(400, 'branch inválido');
+  const dir = path.join(MIRROR_ROOT, name);
+  mirrorCheckExistingName(name, dir);
+  const repoOk = fs.existsSync(dir) && await isGitRepo(dir);
+  if (fs.existsSync(dir) && !repoOk) {
+    if (fs.readdirSync(dir).length) throw httpErr(409, `já existe uma pasta não-git em ${dir} no Servidor`);
+    fs.rmdirSync(dir);
+  }
+  let action;
+  if (repoOk) {
+    let curRemote = ''; try { curRemote = await runGit(['-C', dir, 'remote', 'get-url', 'origin']); } catch {}
+    if (!curRemote) await runGit(['-C', dir, 'remote', 'add', 'origin', git]);
+    else if (normGitUrl(curRemote) !== normGitUrl(git)) throw httpErr(409, `o clone no Servidor usa outra origem: ${curRemote}`);
+    const dirty = await gitDirtyCount(dir);
+    if (dirty) throw httpErr(409, `o clone no Servidor tem ${dirty} arquivo(s) modificado(s) sem commit`);
+    await runGit(['-C', dir, 'fetch', 'origin', '--prune'], { timeout: 180000 });
+    const curBranch = await runGit(['-C', dir, 'symbolic-ref', '--short', 'HEAD']).catch(() => '');
+    const wantBranch = branch || curBranch;
+    if (!wantBranch || !validBranch(wantBranch)) throw httpErr(409, 'não consegui descobrir a branch do clone no Servidor');
+    if (curBranch && wantBranch !== curBranch) throw httpErr(409, `o clone no Servidor está na branch "${curBranch}", não "${wantBranch}"`);
+    try { await runGit(['-C', dir, 'rev-parse', '--verify', 'refs/remotes/origin/' + wantBranch]); }
+    catch { throw httpErr(404, `o remote não tem a branch "${wantBranch}"`); }
+    try { await runGit(['-C', dir, 'merge', '--ff-only', 'origin/' + wantBranch]); }
+    catch (e) { throw httpErr(409, 'não dá para avançar o clone no Servidor (histórico divergiu): ' + e.message.slice(0, 300)); }
+    action = 'updated';
+  } else {
+    try { await runGit(['clone', ...(branch ? ['--branch', branch] : []), '--', git, dir], { timeout: 300000 }); }
+    catch (e) { throw httpErr(502, 'git clone falhou no Servidor: ' + e.message.slice(0, 400)); }
+    action = 'cloned';
+  }
+  const commit = await runGit(['-C', dir, 'rev-parse', 'HEAD']);
+  const finalBranch = await runGit(['-C', dir, 'symbolic-ref', '--short', 'HEAD']).catch(() => branch || '');
+  registerMirrorProject(name, dir, { commit, branch: finalBranch, git });
+  return { ok: true, name, path: dir, branch: finalBranch, commit, git: true, action };
+}
+async function mirrorImportBundle(name, branch, gitUrl, bundlePath) {
+  if (!validMirrorName(name)) throw httpErr(400, 'nome inválido');
+  if (branch && !validBranch(branch)) throw httpErr(400, 'branch inválido');
+  if (gitUrl && !/^(https:\/\/|git@)[\w@.:\/~-]+$/.test(gitUrl)) throw httpErr(400, 'url git inválida');
+  const dir = path.join(MIRROR_ROOT, name);
+  mirrorCheckExistingName(name, dir);
+  const repoOk = fs.existsSync(dir) && await isGitRepo(dir);
+  if (fs.existsSync(dir) && !repoOk) {
+    if (fs.readdirSync(dir).length) throw httpErr(409, `já existe uma pasta não-git em ${dir} no Servidor`);
+    fs.rmdirSync(dir);
+  }
+  let action;
+  if (!repoOk) {
+    try { await runGit(['clone', ...(branch ? ['--branch', branch] : []), '--', bundlePath, dir], { timeout: 300000 }); }
+    catch (e) { throw httpErr(400, 'bundle inválido ou incompatível: ' + e.message.slice(0, 400)); }
+    // o clone direto do bundle aponta origin pro arquivo temporario; troca
+    // pelo remote de verdade (ou tira o origin se o projeto ainda nao tem um)
+    if (gitUrl) await runGit(['-C', dir, 'remote', 'set-url', 'origin', gitUrl]);
+    else await runGit(['-C', dir, 'remote', 'remove', 'origin']).catch(() => {});
+    action = 'cloned-bundle';
+  } else {
+    const dirty = await gitDirtyCount(dir);
+    if (dirty) throw httpErr(409, `o clone no Servidor tem ${dirty} arquivo(s) modificado(s) sem commit`);
+    const curBranch = await runGit(['-C', dir, 'symbolic-ref', '--short', 'HEAD']).catch(() => '');
+    const wantBranch = branch || curBranch;
+    if (!wantBranch || !validBranch(wantBranch)) throw httpErr(409, 'branch do bundle não informada');
+    if (curBranch && wantBranch !== curBranch) throw httpErr(409, `o clone no Servidor está na branch "${curBranch}", não "${wantBranch}"`);
+    const incoming = 'refs/forge/incoming/' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+    try {
+      try { await runGit(['-C', dir, 'fetch', bundlePath, `refs/heads/${wantBranch}:${incoming}`], { timeout: 180000 }); }
+      catch (e) { throw httpErr(400, 'bundle não tem a branch esperada: ' + e.message.slice(0, 300)); }
+      let already = false;
+      try { await runGit(['-C', dir, 'merge-base', '--is-ancestor', incoming, 'HEAD']); already = true; } catch {}
+      if (already) action = 'up-to-date';
+      else {
+        try { await runGit(['-C', dir, 'merge', '--ff-only', incoming]); }
+        catch (e) { throw httpErr(409, 'não dá para avançar o clone no Servidor (histórico divergiu): ' + e.message.slice(0, 300)); }
+        action = 'fast-forwarded';
+      }
+    } finally { await runGit(['-C', dir, 'update-ref', '-d', incoming]).catch(() => {}); }
+    if (gitUrl) {
+      let curRemote = ''; try { curRemote = await runGit(['-C', dir, 'remote', 'get-url', 'origin']); } catch {}
+      if (!curRemote) await runGit(['-C', dir, 'remote', 'add', 'origin', gitUrl]);
+    }
+  }
+  const commit = await runGit(['-C', dir, 'rev-parse', 'HEAD']);
+  const finalBranch = await runGit(['-C', dir, 'symbolic-ref', '--short', 'HEAD']).catch(() => branch || '');
+  registerMirrorProject(name, dir, { commit, branch: finalBranch, git: gitUrl || '' });
+  return { ok: true, name, path: dir, branch: finalBranch, commit, git: !!gitUrl, action };
+}
+async function mirrorImportZip(name, zipPath) {
+  if (!validMirrorName(name)) throw httpErr(400, 'nome inválido');
+  const dir = path.join(MIRROR_ROOT, name);
+  mirrorCheckExistingName(name, dir);
+  if (fs.existsSync(dir) && fs.readdirSync(dir).length) throw httpErr(409, `já existe conteúdo em ${dir} no Servidor`);
+  fs.mkdirSync(dir, { recursive: true });
+  const tarBin = WIN && fs.existsSync('C:\\Windows\\System32\\tar.exe') ? 'C:\\Windows\\System32\\tar.exe' : '';
+  try {
+    if (tarBin) {
+      await new Promise((res, rej) => execFile(tarBin, ['-xf', zipPath, '-C', dir], { env: GIT_ENV, timeout: 180000, windowsHide: true }, (e, so, se) => e ? rej(new Error(String(se || so || e.message || e).trim().slice(0, 400))) : res()));
+    } else if (WIN) {
+      const ps = `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${dir.replace(/'/g, "''")}' -Force`;
+      await new Promise((res, rej) => execFile(PS_EXE, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps], { env: CHILD_ENV, timeout: 180000, windowsHide: true }, (e, so, se) => e ? rej(new Error(String(se || so || e.message || e).trim().slice(0, 400))) : res()));
+    } else {
+      await new Promise((res, rej) => execFile('unzip', ['-q', '-o', zipPath, '-d', dir], { timeout: 180000 }, (e, so, se) => e ? rej(new Error(String(se || so || e.message || e).trim().slice(0, 400))) : res()));
+    }
+  } catch (e) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    throw httpErr(400, 'não consegui extrair o zip: ' + e.message);
+  }
+  registerMirrorProject(name, dir, { zip: true, git: '' });
+  // projeto sem git: deixa pronto pras convencoes de continuidade/MCP
+  try { ensureMcpConfig(dir); ensureProjectContinuity(dir); } catch {}
+  return { ok: true, name, path: dir, git: false, action: 'unzipped' };
+}
+async function mirrorProjectToHome(alias) {
+  const p = PROJECTS.find(x => x.name === alias);
+  if (!p) throw httpErr(404, 'projeto não existe nesta máquina');
+  const dir = path.resolve(p.path);
+  let stDir; try { stDir = fs.statSync(dir); } catch {}
+  if (!stDir || !stDir.isDirectory()) throw httpErr(400, 'pasta do projeto não encontrada: ' + dir);
+  const home = mirrorHomeDevice();
+  if (home.error) throw httpErr(502, home.error);
+  if (home.isSelf) return { ok: true, skipped: true, reason: 'este já é o Servidor', path: dir };
+  if (!home.dev.token) throw httpErr(502, `sem token do dispositivo ${home.dev.hostname || home.dev.dnsName} em known-devices.json`);
+  const base = await mirrorHomeBase(home.dev);
+  if (!base) throw httpErr(502, `Servidor (${home.dev.hostname || home.dev.dnsName}) não respondeu na rede local nem pelo Tailscale`);
+  const machine = home.dev.hostname || home.dev.dnsName;
+  if (!validMirrorName(p.name)) throw httpErr(400, 'nome do projeto não é compatível com o espelho (use letras, números, _ e -)');
+  const st = await gitRepoState(dir);
+  if (!st.git) {
+    const tmpDir = path.join(os.tmpdir(), 'forge-mirror');
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const zipPath = path.join(tmpDir, `mirror-${p.name}-${Date.now()}.zip`);
+    try {
+      if (WIN) {
+        const tarBin = fs.existsSync('C:\\Windows\\System32\\tar.exe') ? 'C:\\Windows\\System32\\tar.exe' : 'tar';
+        await new Promise((res, rej) => execFile(tarBin, ['-a', '-cf', zipPath, ...MIRROR_ZIP_EXCLUDES.map(x => '--exclude=' + x), '-C', dir, '.'], { env: CHILD_ENV, timeout: 180000, windowsHide: true }, (e, so, se) => e ? rej(new Error('não consegui compactar o projeto: ' + String(se || so || e.message || e).trim().slice(0, 400))) : res()));
+      } else {
+        await new Promise((res, rej) => execFile('zip', ['-qr', zipPath, '.', '-x', ...MIRROR_ZIP_EXCLUDES.flatMap(x => [x, x + '/*'])], { timeout: 180000 }, (e, so, se) => e ? rej(new Error('não consegui compactar o projeto: ' + String(se || so || e.message || e).trim().slice(0, 400))) : res()));
+      }
+      const out = await uploadMirrorFile(base, home.dev.token, { name: p.name, kind: 'zip' }, zipPath);
+      return { ...out, machine };
+    } finally { try { fs.rmSync(zipPath, { force: true }); } catch {} }
+  }
+  if (!st.branch) throw httpErr(400, 'repositório em HEAD destacado; faça checkout de uma branch antes de espelhar');
+  if (!validBranch(st.branch)) throw httpErr(400, 'nome de branch inválido para o espelho');
+  const warning = st.dirty ? `${st.dirty} arquivo(s) com alteração sem commit não vão pro espelho (só o que está commitado)` : '';
+  if (st.remote && st.ahead === 0) {
+    const out = await mirrorRequestJson(base, home.dev.token, '/api/mirror/import', { name: p.name, git: st.remote, branch: st.branch });
+    return { ...out, warning, machine };
+  }
+  const tmpDir = path.join(os.tmpdir(), 'forge-mirror');
+  fs.mkdirSync(tmpDir, { recursive: true });
+  const bundlePath = path.join(tmpDir, `mirror-${p.name}-${Date.now()}.bundle`);
+  try {
+    await new Promise((res, rej) => execFile(GIT, ['-C', dir, 'bundle', 'create', bundlePath, 'HEAD', 'refs/heads/' + st.branch], { env: GIT_ENV, timeout: 180000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (e, so, se) => e ? rej(new Error('não consegui gerar o bundle: ' + String(se || so || e.message || e).trim().slice(0, 400))) : res()));
+    const params = { name: p.name, kind: 'bundle', branch: st.branch };
+    if (st.remote) params.git = st.remote;
+    const out = await uploadMirrorFile(base, home.dev.token, params, bundlePath);
+    return { ...out, warning, machine };
+  } finally { try { fs.rmSync(bundlePath, { force: true }); } catch {} }
+}
+
 const srv = http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://x');
   const send = (type, body, code = 200) => { res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' }); res.end(body); };
@@ -1140,7 +1474,7 @@ const srv = http.createServer(async (req, res) => {
   // produção. mtime do próprio arquivo funciona nos dois casos.
   if (u.pathname === '/api/version' && req.method === 'GET') {
     let commit = '';
-    try { commit = execSync('git rev-parse --short HEAD', { cwd: path.resolve(__dirname, '../..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch {}
+    try { commit = execFileSync(GIT, ['rev-parse', '--short', 'HEAD'], { cwd: path.resolve(__dirname, '../..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: GIT_ENV, windowsHide: true }).trim(); } catch {}
     return send('application/json', JSON.stringify({ commit, updatedAt: getUpdatedAt() }));
   }
   // sem token de propósito -- ver comentário em KNOWN_FILE acima. Só grava
@@ -1215,6 +1549,36 @@ const srv = http.createServer(async (req, res) => {
     if (!ok((req.headers.authorization || '').replace('Bearer ', ''))) return send('application/json', '{"error":401}', 401);
     const J = (o, c) => send('application/json', JSON.stringify(o), c);
     try {
+      if (u.pathname === '/api/mirror/import' && req.method === 'POST') {
+        // Recebe um projeto espelhado por outro PC da malha (ver
+        // mirrorProjectToHome no remetente): JSON com remote git pro clone/
+        // fast-forward direto do GitHub, ou bundle/zip binario por upload.
+        if (!(await mirrorHomeDevice()).isSelf) return J({ error: 'este dispositivo não é o Servidor de destino do espelho' }, 403);
+        const ct = String(req.headers['content-type'] || '');
+        try {
+          if (ct.includes('application/json')) {
+            return J(await mirrorImportRemote(await readBody(req)));
+          }
+          const name = String(u.searchParams.get('name') || '');
+          const kind = String(u.searchParams.get('kind') || '');
+          const branch = String(u.searchParams.get('branch') || '');
+          const git = String(u.searchParams.get('git') || '');
+          if (kind !== 'bundle' && kind !== 'zip') return J({ error: 'kind inválido (bundle|zip)' }, 400);
+          if (!validMirrorName(name)) return J({ error: 'nome inválido' }, 400);
+          if (branch && !validBranch(branch)) return J({ error: 'branch inválido' }, 400);
+          if (git && !/^(https:\/\/|git@)[\w@.:\/~-]+$/.test(git)) return J({ error: 'url git inválida' }, 400);
+          const tmpDir = path.join(__dirname, 'mirror-incoming');
+          const tmp = path.join(tmpDir, `${name}-${Date.now()}.${kind === 'bundle' ? 'bundle' : 'zip'}`);
+          try {
+            await receiveMirrorFile(req, tmp, MIRROR_MAX_BYTES);
+            const out = kind === 'bundle' ? await mirrorImportBundle(name, branch, git, tmp) : await mirrorImportZip(name, tmp);
+            return J({ ...out, imports: 'mirror' });
+          } finally {
+            try { fs.rmSync(tmp, { force: true }); } catch {}
+            try { if (fs.existsSync(tmpDir) && !fs.readdirSync(tmpDir).length) fs.rmdirSync(tmpDir); } catch {}
+          }
+        } catch (e) { return J({ error: String(e.message || e).slice(0, 600) }, e.status || 500); }
+      }
       if (u.pathname === '/api/projects' && req.method === 'GET') return J(PROJECTS.map(projectInfo));
       // diagnóstico detalhado (autenticado): saúde do opencode serve interno,
       // do fmm-api (se FMM_ENGINE_DIR configurado), espaço livre no FORGE_ROOT
@@ -1456,7 +1820,7 @@ const srv = http.createServer(async (req, res) => {
         } catch (e) { return J({ error: String(e.message || e).slice(0, 200) }, 400) }
       }
       if (u.pathname === '/api/all-projects' && req.method === 'GET') {
-        if (!mcpCoordinator) return J([]);
+        if (!mcpCoordinator) return J(PROJECTS.filter(p => MESH_PROJECTS.includes(p.name)).map(p => ({ ...projectInfo(p), alias: p.name, directory: p.path, machine: 'local' })));
         // lista unificada cross-PC pra tela "Projetos" -- mesma descoberta
         // ao vivo que list_projects do MCP já faz (local + /api/known-devices
         // + /api/projects de cada um), reusada daqui pra não duplicar lógica
@@ -1591,16 +1955,25 @@ const srv = http.createServer(async (req, res) => {
           dir = path.join(ROOT, name);
           if (git) {
             if (!/^(https:\/\/|git@)[\w@.:\/~-]+$/.test(git)) return J({ error: 'url git inválida' }, 400);
-            await new Promise((done, fail) => execFile('git', ['clone', '--', git, dir], { timeout: 120000 }, e => e ? fail(e) : done()));
+            await new Promise((done, fail) => execFile(GIT, ['clone', '--', git, dir], { timeout: 180000, env: GIT_ENV, windowsHide: true }, (e, so, se) => e ? fail(new Error(String(se || so || e.message || e).trim().slice(0, 400))) : done()));
           } else fs.mkdirSync(dir, { recursive: true });
         }
         PROJECTS.push({ name, path: dir }); save();
         // qualquer projeto novo já nasce pronto pra continuar de outro PC/engine
         // (ver ensureMcpConfig/ensureProjectContinuity) -- sem isso só a pasta
         // interna do Coordenador ganhava as ferramentas MCP automaticamente.
-        ensureMcpConfig(dir);
-        ensureProjectContinuity(dir);
-        return J({ ok: true });
+        // projeto git (clonado ou registrado) j? traz as conven??es no repo:
+        // escrever .mcp.json/opencode.json/handoff aqui sujaria o working tree.
+        if (!fs.existsSync(path.join(dir, '.git'))) {
+          ensureMcpConfig(dir);
+          ensureProjectContinuity(dir);
+        }
+        let mirrorResult = null;
+        if (b.mirror) {
+          try { mirrorResult = await mirrorProjectToHome(name); rememberMirror(name, mirrorResult); }
+          catch (e) { mirrorResult = { ok: false, error: String(e.message || e).slice(0, 500) }; }
+        }
+        return J({ ok: true, name, path: dir, mirror: mirrorResult });
       }
       if (u.pathname === '/api/browse' && req.method === 'GET') {
         const machine = u.searchParams.get('machine');
@@ -1887,6 +2260,14 @@ const srv = http.createServer(async (req, res) => {
           return J(j);
         } catch (e) { return J({ error: String(e.message || e).slice(0, 200) }, 500) }
       }
+      const mMirror = u.pathname.match(/^\/api\/projects\/([\w-]+)\/mirror$/);
+      if (mMirror && req.method === 'POST') {
+        try {
+          const out = await mirrorProjectToHome(mMirror[1]);
+          rememberMirror(mMirror[1], out);
+          return J(out);
+        } catch (e) { return J({ error: String(e.message || e).slice(0, 600) }, e.status || 502); }
+      }
       const m = u.pathname.match(/^\/api\/projects\/([\w-]+)$/);
       if (m && req.method === 'DELETE') {
         const p = PROJECTS.find(x => x.name === m[1]);
@@ -2014,6 +2395,7 @@ const srv = http.createServer(async (req, res) => {
           return J(j);
         } catch (e) { return J({ error: String(e.message || e).slice(0, 200) }, 500) }
       }
+      if (PAUSE_UPDATE) return J({ ok: true, paused: true, reason: 'auto-update pausado (FORGE_PAUSE_UPDATE)' });
       void checkForUpdates(); // fire-and-forget -- se reiniciar o serviço, a resposta já foi
       return J({ ok: true, checking: true });
     }
@@ -2907,6 +3289,7 @@ const fetchFresh = url => fetch(url + (url.includes('?') ? '&' : '?') + 'v=' + D
 let updateFailStreak = 0, updateFailSince = 0;
 async function checkForUpdates() {
   if (!WIN) return;
+  if (PAUSE_UPDATE) return;
   try {
     // Busca TODOS os arquivos do UPDATE_FILES antes de decidir -- comparar só
     // o server.js (como era antes) deixava passar batido qualquer atualização
@@ -2991,7 +3374,8 @@ async function checkForUpdates() {
 // 5min pra ver o efeito. Custo por ciclo é só um GET por arquivo ao GitHub quando
 // nada mudou (fetchFresh já evita CDN em cache) -- barato o bastante pra
 // rodar a cada minuto sem pesar.
-if (WIN) { void checkForUpdates(); setInterval(() => void checkForUpdates(), 60 * 1000); }
+if (PAUSE_UPDATE) logUpdate('auto-update pausado (FORGE_PAUSE_UPDATE)');
+else if (WIN) { void checkForUpdates(); setInterval(() => void checkForUpdates(), 60 * 1000); }
 // de hora em hora -- pega PCs instalados depois sem precisar esperar o ciclo
 // de 24h do auto-update, e é barato (só sonda quem já responde no /health).
 // Diferente do checkForUpdates (Windows-only de propósito, depende do
