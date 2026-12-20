@@ -226,6 +226,28 @@ async function meshDevices(ctx) {
   return (await fetchJson(`http://127.0.0.1:${ctx.port}/api/mesh`, ctx.token)) || [];
 }
 
+function normMaquina(s) {
+  return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+// Aceita o nome como o modelo/humano fala ("Escritório", "servidor", dnsName)
+// e devolve o alvo canônico pro /api/run: "" = esta máquina (o /api/run local
+// só procura outras máquinas em KNOWN), senão hostname/dnsName conhecido.
+async function resolverMaquina(ctx, machine) {
+  const alvo = String(machine || "").trim();
+  if (!alvo) return { alvo: "", dev: null };
+  try {
+    const devs = await meshDevices(ctx);
+    const n = normMaquina(alvo);
+    const self = devs.find((d) => d.self);
+    const nomesSelf = [self?.hostname, self?.dnsName, "esta maquina"].filter(Boolean).map(normMaquina);
+    if (nomesSelf.includes(n)) return { alvo: "", dev: self || null };
+    const dev = devs.find((d) => !d.self && [d.hostname, d.dnsName].filter(Boolean).map(normMaquina).includes(n));
+    if (dev) return { alvo: dev.dnsName || dev.hostname, dev };
+  } catch {}
+  return { alvo, dev: null };
+}
+
 function createMcpServer(ctx, scope) {
   const server = new McpServer({ name: 'sploit-forge', version: '1.0.0' });
 
@@ -331,16 +353,11 @@ function createMcpServer(ctx, scope) {
       if (merr) return err(merr);
       // "machine" pode ser o nome desta própria máquina (ex.: Servidor): o
       // /api/run do FORGE só procura em KNOWN (outras máquinas), então trata
-      // como local omitindo o machine.
-      let alvo = machine ? String(machine).trim() : '';
-      if (alvo) {
-        try {
-          const devs = await meshDevices(ctx);
-          const self = devs.find((d) => d.self);
-          const nomes = self ? [self.hostname, self.dnsName, self.nome, self.alias, 'esta maquina', 'esta máquina'].filter(Boolean).map((s) => String(s).toLowerCase()) : [];
-          if (nomes.includes(alvo.toLowerCase())) alvo = '';
-        } catch {}
-      }
+      // como local omitindo o machine; nomes com acento/caixa viram o hostname
+      // canônico da malha.
+      const alvoInfo = await resolverMaquina(ctx, machine);
+      const alvo = alvoInfo.alvo;
+      const nomeAlvo = alvoInfo.dev?.hostname || alvo || "";
       const cmd = SCREENSHOT_PS;
       const j = await postJson(`http://127.0.0.1:${ctx.port}/api/run`, ctx.token, { cmd, machine: alvo || undefined, timeout: 90000 }, 120000);
       if (j.error) return { content: [{ type: 'text', text: `screenshot falhou: ${j.error}` }], isError: true };
@@ -350,9 +367,9 @@ function createMcpServer(ctx, scope) {
         if (linhas[i].startsWith('{')) { try { out = JSON.parse(linhas[i]); break; } catch {} }
       }
       if (!out) return { content: [{ type: 'text', text: `screenshot falhou: resposta inesperada do PC (${String(j.stderr || j.stdout || '').trim().slice(0, 300)})` }], isError: true };
-      const quem = alvo || machine || 'esta máquina';
+      const quem = nomeAlvo || machine || 'esta máquina';
       const dica = out.erro && /identificador inv|invalid handle|sessao 0|sessão 0|sem tela/i.test(out.erro)
-        ? ' — essa máquina está sem sessão gráfica acessível agora (serviço em sessão 0); tente um PC com a área de trabalho ativa, como Escritorio.'
+        ? ' — essa máquina está sem sessão gráfica acessível agora (serviço em sessão 0 e sem agente de captura ativo); tente outro PC com a área de trabalho ativa.'
         : '';
       if (!out.ok || !out.png) {
         return { content: [{ type: 'text', text: `screenshot falhou em ${quem}: ${out.erro || 'sem imagem'}${dica}` }], isError: true };

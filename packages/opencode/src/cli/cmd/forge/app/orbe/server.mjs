@@ -254,6 +254,11 @@ function salvarImagem(b64, mime) {
   } catch { return null; }
 }
 
+function nomeImagem(img, dado) {
+  const base = dado && (dado.filename || dado.name) ? String(dado.filename || dado.name).trim() : '';
+  return base || ('print-' + img.arquivo.slice(0, 6) + img.arquivo.slice(img.arquivo.lastIndexOf('.')));
+}
+
 function mapToolContent(parts) {
   const out = { texto: '', arquivos: [], imagens: [] };
   for (const x of parts || []) {
@@ -261,7 +266,7 @@ function mapToolContent(parts) {
     if (x.type === 'text') out.texto += (out.texto ? '\n' : '') + (x.text || '');
     else if (x.type === 'image' && x.data) {
       const img = salvarImagem(x.data, x.mimeType || x.mime);
-      if (img) out.imagens.push({ nome: x.filename || ('imagem' + img.arquivo.slice(-6) + img.arquivo.slice(img.arquivo.lastIndexOf('.'))), mime: img.mime, arquivo: img.arquivo });
+      if (img) out.imagens.push({ nome: nomeImagem(img, x), mime: img.mime, arquivo: img.arquivo });
     } else if (x.type === 'file') {
       const f = mapFile(x);
       const mime = String(x.mime || f?.mime || '').toLowerCase();
@@ -270,7 +275,7 @@ function mapToolContent(parts) {
       if (mime.startsWith('image/') && uri.startsWith('data:image/')) {
         const idx = uri.indexOf(';base64,');
         const img = idx >= 0 ? salvarImagem(uri.slice(idx + 8), mime) : null;
-        if (img) out.imagens.push({ nome: (f && f.nome) || ('imagem' + img.arquivo.slice(-6) + img.arquivo.slice(img.arquivo.lastIndexOf('.'))), mime: img.mime, arquivo: img.arquivo });
+        if (img) out.imagens.push({ nome: nomeImagem(img, x), mime: img.mime, arquivo: img.arquivo });
       } else if (f && (f.nome || f.uri) && !uri.startsWith('data:')) out.arquivos.push(f);
     }
   }
