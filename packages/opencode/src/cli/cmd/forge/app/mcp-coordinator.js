@@ -329,8 +329,20 @@ function createMcpServer(ctx, scope) {
     try {
       const merr = scopeMachineError(scope, machine);
       if (merr) return err(merr);
+      // "machine" pode ser o nome desta própria máquina (ex.: Servidor): o
+      // /api/run do FORGE só procura em KNOWN (outras máquinas), então trata
+      // como local omitindo o machine.
+      let alvo = machine ? String(machine).trim() : '';
+      if (alvo) {
+        try {
+          const devs = await meshDevices(ctx);
+          const self = devs.find((d) => d.self);
+          const nomes = self ? [self.hostname, self.dnsName, self.nome, self.alias, 'esta maquina', 'esta máquina'].filter(Boolean).map((s) => String(s).toLowerCase()) : [];
+          if (nomes.includes(alvo.toLowerCase())) alvo = '';
+        } catch {}
+      }
       const cmd = SCREENSHOT_PS;
-      const j = await postJson(`http://127.0.0.1:${ctx.port}/api/run`, ctx.token, { cmd, machine, timeout: 90000 }, 120000);
+      const j = await postJson(`http://127.0.0.1:${ctx.port}/api/run`, ctx.token, { cmd, machine: alvo || undefined, timeout: 90000 }, 120000);
       if (j.error) return { content: [{ type: 'text', text: `screenshot falhou: ${j.error}` }], isError: true };
       const linhas = String(j.stdout || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
       let out = null;
@@ -338,13 +350,13 @@ function createMcpServer(ctx, scope) {
         if (linhas[i].startsWith('{')) { try { out = JSON.parse(linhas[i]); break; } catch {} }
       }
       if (!out) return { content: [{ type: 'text', text: `screenshot falhou: resposta inesperada do PC (${String(j.stderr || j.stdout || '').trim().slice(0, 300)})` }], isError: true };
+      const quem = alvo || machine || 'esta máquina';
+      const dica = out.erro && /identificador inv|invalid handle|sessao 0|sessão 0|sem tela/i.test(out.erro)
+        ? ' — essa máquina está sem sessão gráfica acessível agora (serviço em sessão 0); tente um PC com a área de trabalho ativa, como Escritorio.'
+        : '';
       if (!out.ok || !out.png) {
-        const dica = out.erro && /identificador inv|invalid handle|sessao 0|sessão 0|sem tela/i.test(out.erro)
-          ? ' — essa máquina está sem sessão gráfica acessível agora (serviço em sessão 0); tente um PC com a área de trabalho ativa, como Escritorio.'
-          : '';
-        return { content: [{ type: 'text', text: `screenshot falhou em ${j.machine || machine || 'esta máquina'}: ${out.erro || 'sem imagem'}${dica}` }], isError: true };
+        return { content: [{ type: 'text', text: `screenshot falhou em ${quem}: ${out.erro || 'sem imagem'}${dica}` }], isError: true };
       }
-      const quem = j.machine || machine || 'esta máquina';
       return {
         content: [
           { type: 'text', text: `Print de ${quem} (${out.width}x${out.height}${out.via ? ', via ' + out.via : ''}).` },

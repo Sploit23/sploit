@@ -259,10 +259,19 @@ function mapToolContent(parts) {
   for (const x of parts || []) {
     if (!x) continue;
     if (x.type === 'text') out.texto += (out.texto ? '\n' : '') + (x.text || '');
-    else if (x.type === 'file') { const f = mapFile(x); if (f && (f.nome || f.uri)) out.arquivos.push(f); }
     else if (x.type === 'image' && x.data) {
       const img = salvarImagem(x.data, x.mimeType || x.mime);
       if (img) out.imagens.push({ nome: x.filename || ('imagem' + img.arquivo.slice(-6) + img.arquivo.slice(img.arquivo.lastIndexOf('.'))), mime: img.mime, arquivo: img.arquivo });
+    } else if (x.type === 'file') {
+      const f = mapFile(x);
+      const mime = String(x.mime || f?.mime || '').toLowerCase();
+      const uri = String(f?.uri || '');
+      // opencode às vezes entrega imagens de tools MCP como file com data URI
+      if (mime.startsWith('image/') && uri.startsWith('data:image/')) {
+        const idx = uri.indexOf(';base64,');
+        const img = idx >= 0 ? salvarImagem(uri.slice(idx + 8), mime) : null;
+        if (img) out.imagens.push({ nome: (f && f.nome) || ('imagem' + img.arquivo.slice(-6) + img.arquivo.slice(img.arquivo.lastIndexOf('.'))), mime: img.mime, arquivo: img.arquivo });
+      } else if (f && (f.nome || f.uri) && !uri.startsWith('data:')) out.arquivos.push(f);
     }
   }
   out.texto = out.texto.trim();
