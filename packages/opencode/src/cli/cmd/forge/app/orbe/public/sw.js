@@ -1,5 +1,5 @@
 /* SploitForge Orbe — service worker (network-first, nunca guarda /api/) */
-const CACHE = "sploitforge-orbe-v1";
+const CACHE = "sploitforge-orbe-v2";
 const ASSETS = ["/", "/index.html", "/styles.css", "/app.js", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (ev) => {

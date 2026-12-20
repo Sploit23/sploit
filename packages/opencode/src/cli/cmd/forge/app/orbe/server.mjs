@@ -27,9 +27,10 @@ const FORGE_BASE = `http://127.0.0.1:${FORGE_PORT}`;
 const MODELO = 'opencode/deepseek-v4.1-flash-free';
 const TTS_VOICE = 'Microsoft Maria Desktop';
 const LOG = path.join(DATA, 'orbe.log');
+const MEDIA_DIR = path.join(DATA, 'media');
 const OC_SERVICE = path.join(PROFILE, '.local', 'state', 'opencode', 'service.json');
 
-fs.mkdirSync(DATA, { recursive: true });
+fs.mkdirSync(MEDIA_DIR, { recursive: true });
 try { if (fs.statSync(LOG).size > 5 * 1024 * 1024) fs.truncateSync(LOG, 0); } catch {}
 
 function log(...parts) {
@@ -236,6 +237,38 @@ function mapFile(f) {
   };
 }
 
+// Imagens que chegam de ferramentas MCP (ex.: screenshot) vêm em base64 no
+// content do tool. Salva em disco (dedupe por hash) para o PWA exibir inline
+// via /api/media/<arquivo> sem carregar o base64 em cada polling de mensagens.
+const IMG_EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/jpg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif' };
+function salvarImagem(b64, mime) {
+  try {
+    const m = String(mime || 'image/png').toLowerCase().split(';')[0].trim();
+    const ext = IMG_EXT[m] || '.png';
+    const buf = Buffer.from(String(b64 || ''), 'base64');
+    if (!buf.length || buf.length > 12 * 1024 * 1024) return null;
+    const arquivo = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 24) + ext;
+    const file = path.join(MEDIA_DIR, arquivo);
+    if (!fs.existsSync(file)) fs.writeFileSync(file, buf);
+    return { arquivo, mime: IMG_EXT[m] ? m : 'image/png' };
+  } catch { return null; }
+}
+
+function mapToolContent(parts) {
+  const out = { texto: '', arquivos: [], imagens: [] };
+  for (const x of parts || []) {
+    if (!x) continue;
+    if (x.type === 'text') out.texto += (out.texto ? '\n' : '') + (x.text || '');
+    else if (x.type === 'file') { const f = mapFile(x); if (f && (f.nome || f.uri)) out.arquivos.push(f); }
+    else if (x.type === 'image' && x.data) {
+      const img = salvarImagem(x.data, x.mimeType || x.mime);
+      if (img) out.imagens.push({ nome: x.filename || ('imagem' + img.arquivo.slice(-6) + img.arquivo.slice(img.arquivo.lastIndexOf('.'))), mime: img.mime, arquivo: img.arquivo });
+    }
+  }
+  out.texto = out.texto.trim();
+  return out;
+}
+
 function mapMessages(raw) {
   const list = Array.isArray(raw) ? raw.slice() : [];
   list.sort((a, b) => (a.time?.created || 0) - (b.time?.created || 0) || String(a.id).localeCompare(String(b.id)));
@@ -290,20 +323,21 @@ function mapMessages(raw) {
           if (t) { cur.blocosTexto.push(t); cur.blocos.push({ tipo: 'texto', texto: c.text || '' }); }
         } else if (c.type === 'tool') {
           const st = c.state || {};
-          const saida = (st.content || []).filter((x) => x.type === 'text').map((x) => x.text).join('\n').trim();
-          const arquivos = (st.content || []).filter((x) => x.type === 'file').map(mapFile).filter(Boolean);
+          const tc = mapToolContent(st.content);
           cur.blocos.push({
             tipo: 'ferramenta',
             id: c.id || st.id || '',
             nome: c.name || 'ferramenta',
             estado: st.status || 'desconhecido',
             entrada: st.input || null,
-            saida,
-            arquivos: arquivos.slice(0, 8),
+            saida: tc.texto,
+            arquivos: tc.arquivos.slice(0, 8),
+            imagens: tc.imagens.slice(0, 6),
             erro: st.status === 'error' ? structuredMsg(st.error) : null,
             duracaoMs: c.time?.completed && c.time?.ran ? c.time.completed - c.time.ran : null,
           });
-          for (const f of arquivos) cur.anexos.push(f);
+          for (const f of tc.arquivos) cur.anexos.push(f);
+          for (const im of tc.imagens) cur.anexos.push({ ...im, imagem: true });
         }
         // reasoning não é exibido na conversa
       }
@@ -622,6 +656,20 @@ const server = http.createServer(async (req, res) => {
         modelo: MODELO,
         agora: Date.now(),
       });
+    }
+
+    // ---- imagens/anexos salvos (ex.: prints de tela das tools)
+    const mMedia = /^\/api\/media\/([a-f0-9]{8,40}\.(?:png|jpg|jpeg|webp|gif))$/.exec(p);
+    if (req.method === 'GET' && mMedia) {
+      const file = path.join(MEDIA_DIR, mMedia[1]);
+      if (!fs.existsSync(file)) return sendJson(res, 404, { ok: false, erro: 'não encontrado' });
+      const ext = path.extname(file).toLowerCase();
+      res.writeHead(200, {
+        'Content-Type': MIME[ext] || 'application/octet-stream',
+        'Content-Length': fs.statSync(file).size,
+        'Cache-Control': 'private, max-age=604800, immutable',
+      });
+      return res.end(fs.readFileSync(file));
     }
 
     // ---- malha (leitura)

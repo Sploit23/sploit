@@ -191,6 +191,37 @@ async function postJson(url, token, body, timeout = 180000) {
   return j;
 }
 
+// Captura de tela via PowerShell (System.Drawing) executada pelo /api/run do
+// PC alvo. Em PCs onde o FORGE roda como serviço (sessão 0, sem desktop), cai
+// no agente local 'shot-agent.mjs' (porta 8791) que roda na sessão do usuário.
+const SCREENSHOT_PS = `$ErrorActionPreference = 'Stop'
+function Shot-Direto {
+  Add-Type -AssemblyName System.Windows.Forms
+  Add-Type -AssemblyName System.Drawing
+  $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
+  $w = [int]$vs.Width; $h = [int]$vs.Height
+  if ($w -le 0 -or $h -le 0) { throw 'sem tela virtual' }
+  $bmp = New-Object System.Drawing.Bitmap $w, $h
+  try {
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    try { $g.CopyFromScreen($vs.Left, $vs.Top, 0, 0, $bmp.Size) } finally { $g.Dispose() }
+    $ms = New-Object System.IO.MemoryStream
+    try { $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); $b64 = [Convert]::ToBase64String($ms.ToArray()) } finally { $ms.Dispose() }
+  } finally { $bmp.Dispose() }
+  return [pscustomobject]@{ ok = $true; width = $w; height = $h; png = $b64 }
+}
+try { $r = Shot-Direto } catch {
+  $msg = $_.Exception.Message
+  $r = $null
+  try {
+    $tok = (Get-Content -LiteralPath 'C:/ProgramData/SploitForge/orbe/data/shot-token.txt' -Raw -ErrorAction Stop).Trim()
+    $h2 = Invoke-RestMethod -Uri 'http://127.0.0.1:8791/shot' -Headers @{ 'x-shot-token' = $tok } -TimeoutSec 25 -ErrorAction Stop
+    if ($h2.ok -and $h2.png) { $r = [pscustomobject]@{ ok = $true; width = $h2.width; height = $h2.height; png = $h2.png; via = 'agente-sessao' } }
+  } catch {}
+  if (-not $r) { $r = [pscustomobject]@{ ok = $false; erro = $msg } }
+}
+$r | ConvertTo-Json -Compress`;
+
 async function meshDevices(ctx) {
   return (await fetchJson(`http://127.0.0.1:${ctx.port}/api/mesh`, ctx.token)) || [];
 }
@@ -288,6 +319,40 @@ function createMcpServer(ctx, scope) {
       return { content: [{ type: 'text', text: parts.join('\n') }], isError: j.code !== 0 };
     } catch (e) {
       return { content: [{ type: 'text', text: `run_command falhou: ${String(e.message || e)}` }], isError: true };
+    }
+  });
+
+  server.registerTool('screenshot', {
+    description: 'Tira um print (captura de tela) de uma máquina da rede e devolve a imagem PNG + o tamanho. Use "machine" com o nome de list_devices (ex.: Escritorio, Servidor); omita pra capturar a tela desta máquina. Em PCs sem sessão gráfica ativa (serviço em sessão 0) a captura falha — nesse caso peça um print de outro PC. A imagem aparece na conversa; descreva o que vê.',
+    inputSchema: { machine: z.string().optional(), note: z.string().optional() },
+  }, async ({ machine }) => {
+    try {
+      const merr = scopeMachineError(scope, machine);
+      if (merr) return err(merr);
+      const cmd = SCREENSHOT_PS;
+      const j = await postJson(`http://127.0.0.1:${ctx.port}/api/run`, ctx.token, { cmd, machine, timeout: 90000 }, 120000);
+      if (j.error) return { content: [{ type: 'text', text: `screenshot falhou: ${j.error}` }], isError: true };
+      const linhas = String(j.stdout || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      let out = null;
+      for (let i = linhas.length - 1; i >= 0; i--) {
+        if (linhas[i].startsWith('{')) { try { out = JSON.parse(linhas[i]); break; } catch {} }
+      }
+      if (!out) return { content: [{ type: 'text', text: `screenshot falhou: resposta inesperada do PC (${String(j.stderr || j.stdout || '').trim().slice(0, 300)})` }], isError: true };
+      if (!out.ok || !out.png) {
+        const dica = out.erro && /identificador inv|invalid handle|sessao 0|sessão 0|sem tela/i.test(out.erro)
+          ? ' — essa máquina está sem sessão gráfica acessível agora (serviço em sessão 0); tente um PC com a área de trabalho ativa, como Escritorio.'
+          : '';
+        return { content: [{ type: 'text', text: `screenshot falhou em ${j.machine || machine || 'esta máquina'}: ${out.erro || 'sem imagem'}${dica}` }], isError: true };
+      }
+      const quem = j.machine || machine || 'esta máquina';
+      return {
+        content: [
+          { type: 'text', text: `Print de ${quem} (${out.width}x${out.height}${out.via ? ', via ' + out.via : ''}).` },
+          { type: 'image', data: out.png, mimeType: 'image/png' },
+        ],
+      };
+    } catch (e) {
+      return { content: [{ type: 'text', text: `screenshot falhou: ${String(e.message || e)}` }], isError: true };
     }
   });
 

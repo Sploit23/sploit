@@ -37,6 +37,23 @@ if (-not (Test-Port 28895)) {
   }
 }
 
+# ---- token do agente de captura de tela (sessao do usuario) + agente no ar
+$shotTokFile = Join-Path $DataDir 'shot-token.txt'
+if (-not (Test-Path $shotTokFile)) {
+  $bytes = New-Object byte[] 24
+  [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+  [IO.File]::WriteAllText($shotTokFile, [Convert]::ToBase64String($bytes).Replace('+', '-').Replace('/', '_').TrimEnd('='), (New-Object Text.UTF8Encoding($false)))
+  Write-Log 'token do shot-agent criado'
+}
+if (Test-Path (Join-Path $Root 'shot-agent.mjs')) {
+  if (Get-ScheduledTask -TaskName 'SploitForgeShotAgent' -ErrorAction SilentlyContinue) {
+    $shotPort = [bool](Get-NetTCPConnection -State Listen -LocalPort 8791 -ErrorAction SilentlyContinue)
+    if (-not $shotPort) {
+      try { Start-ScheduledTask -TaskName 'SploitForgeShotAgent'; Write-Log 'shot-agent iniciado pela tarefa SploitForgeShotAgent' } catch { Write-Log ('shot-agent: ' + $_.Exception.Message) }
+    }
+  }
+}
+
 # ---- ponte Orbe (PWA + API + MCP + TTS)
 if (-not (Test-Port 8790)) {
   $node = 'C:\Program Files\nodejs\node.exe'

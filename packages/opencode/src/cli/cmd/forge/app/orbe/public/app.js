@@ -784,11 +784,8 @@
       d.innerHTML = mdToHtml(visivel);
       b.append(d);
     }
-    if (Array.isArray(m.anexos) && m.anexos.length) {
-      const al = h("div", "att-list");
-      for (const a of m.anexos) al.append(chipAnexo(a));
-      b.append(al);
-    }
+    const anexos = renderAnexos(m.anexos);
+    if (anexos) b.append(anexos);
     row.append(b);
     return row;
   }
@@ -831,6 +828,12 @@
       b.append(e);
       temConteudo = true;
     }
+    const anexos = renderAnexos(m.anexos);
+    if (anexos) {
+      if (temConteudo) anexos.style.marginTop = "8px";
+      b.append(anexos);
+      temConteudo = true;
+    }
     if (!temConteudo) return null;
     row.append(b);
     if (temTexto) {
@@ -870,6 +873,45 @@
     if (link) { el.href = uri; el.target = "_blank"; el.rel = "noopener noreferrer"; }
     el.append(h("span", "", "📎 " + nome));
     return el;
+  }
+
+  function mediaUrl(a) {
+    return "/api/media/" + encodeURIComponent(a.arquivo) + "?token=" + encodeURIComponent(TOKEN);
+  }
+
+  function renderAnexos(lista) {
+    const arr = Array.isArray(lista) ? lista.filter(Boolean) : [];
+    if (!arr.length) return null;
+    const wrap = h("div", "att-wrap");
+    const imgs = arr.filter((a) => (a.imagem || String(a.mime || "").startsWith("image/")) && (a.arquivo || /^data:image\//i.test(a.uri || "") || /^https?:/i.test(a.uri || "")));
+    const outros = arr.filter((a) => !imgs.includes(a));
+    if (imgs.length) {
+      const grid = h("div", "att-imgs");
+      for (const a of imgs) {
+        const src = a.arquivo ? mediaUrl(a) : (a.uri || "");
+        if (!src) continue;
+        const link = document.createElement("a");
+        link.className = "att-img";
+        link.href = src;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.title = a.nome || "abrir imagem";
+        const img = document.createElement("img");
+        img.src = src;
+        img.alt = a.nome || "imagem";
+        img.loading = "lazy";
+        img.decoding = "async";
+        link.append(img);
+        grid.append(link);
+      }
+      if (grid.childNodes.length) wrap.append(grid);
+    }
+    if (outros.length) {
+      const al = h("div", "att-list");
+      for (const a of outros) al.append(chipAnexo(a));
+      wrap.append(al);
+    }
+    return wrap.childNodes.length ? wrap : null;
   }
 
   function renderPasso(s) {
