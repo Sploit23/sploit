@@ -1710,6 +1710,65 @@ const srv = http.createServer(async (req, res) => {
           return { ...d, online: false, ms: null };
         })));
       }
+      // Controle remoto de mouse/teclado ("mãos") pro shot-agent que roda na
+      // sessão gráfica de cada PC (porta local 8791) -- ver support_act no
+      // mcp-coordinator.js. Autenticado como o resto de /api/*; relaya pro PC
+      // alvo via { machine }. Toda tentativa fica em support-act.log.
+      if (u.pathname === '/api/support/act' && req.method === 'POST') {
+        const b = await readBody(req);
+        const SHOT_ACOES = ['cursor', 'move', 'click', 'drag', 'scroll', 'type', 'key', 'wait'];
+        const acao = String(b.acao || '');
+        if (!SHOT_ACOES.includes(acao)) return J({ error: 'acao inválida: use ' + SHOT_ACOES.join('|') }, 400);
+        const dry = b.dry === true;
+        if (!dry && b.confirm !== true) return J({ error: 'ação real exige confirm:true (teste antes com dry:true)' }, 400);
+        const payload = { acao };
+        for (const k of ['x', 'y', 'x1', 'y1', 'x2', 'y2', 'botao', 'vezes', 'duracao_ms', 'dy', 'dx', 'ms'])
+          if (typeof b[k] === 'number' && Number.isFinite(b[k])) payload[k] = b[k];
+        if (typeof b.texto === 'string') {
+          if (b.texto.length > 4000) return J({ error: 'texto longo demais (máx 4000)' }, 400);
+          payload.texto = b.texto;
+        }
+        if (Array.isArray(b.teclas)) payload.teclas = b.teclas.slice(0, 6).map(t => String(t).slice(0, 40));
+        if (typeof b.nota === 'string' && b.nota) payload.nota = b.nota.slice(0, 200);
+        if (dry) payload.dry = true;
+        const normM = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+        const selfNames = [getDeviceName(), os.hostname(), await getSelfDns()].filter(Boolean).map(normM);
+        const alvo = String(b.machine || '').trim();
+        const ehLocal = !alvo || ['local', 'esta maquina'].includes(normM(alvo)) || selfNames.includes(normM(alvo));
+        const t0 = Date.now();
+        const audit = (ok, extra) => { try {
+          fs.appendFileSync(path.join(__dirname, 'support-act.log'), JSON.stringify({ ts: new Date().toISOString(), ip: (req.socket && req.socket.remoteAddress) || '?', machine: alvo || 'local', acao, dry, ok, ms: Date.now() - t0, ...extra }) + '\n');
+        } catch {} };
+        if (!ehLocal) {
+          const dev = KNOWN.find(k => [k.hostname, k.dnsName].filter(Boolean).some(n => normM(n) === normM(alvo)));
+          if (!dev) { audit(false, { erro: 'desconhecida' }); return J({ error: 'dispositivo não conhecido: ' + alvo }, 404); }
+          if (dev.relay || !dev.dnsName) { audit(false, { erro: 'sem-agente' }); return J({ error: 'dispositivo sem agente de mãos (relay/sem Tailscale)' }, 501); }
+          if (!dev.token) { audit(false, { erro: 'sem-token' }); return J({ error: 'sem credencial do dispositivo' }, 502); }
+          try {
+            const r = await fetch(`https://${dev.dnsName}/api/support/act`, { method: 'POST', headers: { Authorization: 'Bearer ' + dev.token, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...payload, confirm: true }), signal: AbortSignal.timeout(60000) });
+            const j = await r.json().catch(() => ({}));
+            audit(r.ok, { remoto: dev.hostname, status: r.status });
+            return J(j, r.ok ? 200 : (r.status >= 400 && r.status < 600 ? r.status : 502));
+          } catch (e) {
+            audit(false, { remoto: dev.hostname, erro: String(e.message || e).slice(0, 200) });
+            return J({ error: 'falha ao falar com ' + (dev.hostname || dev.dnsName) + ': ' + String(e.message || e).slice(0, 300) }, 502);
+          }
+        }
+        const shotTokFile = path.join(__dirname, 'orbe', 'data', 'shot-token.txt');
+        let shotTok = '';
+        try { shotTok = fs.readFileSync(shotTokFile, 'utf8').trim(); } catch {}
+        if (!shotTok) { audit(false, { erro: 'sem-shot-agent' }); return J({ error: 'shot-agent não instalado nesta máquina (falta ' + shotTokFile + ')' }, 501); }
+        try {
+          const r = await fetch('http://127.0.0.1:8791/act', { method: 'POST', headers: { 'x-shot-token': shotTok, 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(30000) });
+          const j = await r.json().catch(() => ({}));
+          audit(r.ok, { status: r.status });
+          if (r.status === 401) return J({ error: 'shot-agent recusou a credencial local (token divergente)' }, 502);
+          return J(j, r.ok ? 200 : (r.status >= 400 && r.status < 600 ? r.status : 502));
+        } catch (e) {
+          audit(false, { erro: String(e.message || e).slice(0, 200) });
+          return J({ error: 'shot-agent não respondeu em 127.0.0.1:8791: ' + String(e.message || e).slice(0, 300) }, 502);
+        }
+      }
       if (u.pathname === '/api/run' && req.method === 'POST') {
         // roda um comando nesta máquina (ou repassa pra outra com {machine})
         // SEM precisar de um projeto registrado -- é o que deixa o agente,

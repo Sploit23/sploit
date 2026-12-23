@@ -14,6 +14,7 @@ const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { z } = require('zod');
 const path = require('path');
+const fs = require('fs');
 
 // --- escopo por agente ---------------------------------------------------
 // Sem ?scope= na URL do /mcp (Pedido livre / projeto sem agente) tudo abaixo
@@ -29,9 +30,9 @@ function scopeTokenFromRequest(req) {
 function err(text) { return { content: [{ type: 'text', text }], isError: true }; }
 
 function targetIsLocal(scope, machine) {
-  const m = String(machine || '').trim().toLowerCase();
+  const m = normMaquina(machine);
   if (!m || m === 'local') return true;
-  return (scope.localNames || []).some(n => String(n).toLowerCase() === m);
+  return (scope.localNames || []).some(n => normMaquina(n) === m);
 }
 
 // null = permitido; string = motivo da recusa (vira isError na tool).
@@ -41,16 +42,38 @@ function scopeMachineError(scope, machine) {
   if (targetIsLocal(scope, target)) {
     return scope.isLocal ? null : `agente "${scope.agent}" está limitado à máquina ${scope.machine} -- não pode agir nesta máquina (local)`;
   }
-  const allowed = String(scope.machine || '').toLowerCase();
-  if (allowed && target.toLowerCase() === allowed) return null;
+  const allowed = normMaquina(scope.machine);
+  if (allowed && normMaquina(target) === allowed) return null;
   return `agente "${scope.agent}" está limitado à máquina ${scope.machine} -- "${target}" está fora do escopo`;
+}
+
+// resolve symlink/junção no caminho (ou na pasta-mãe, se o arquivo ainda não
+// existe) antes de comparar -- comparar só o texto deixaria um link dentro do
+// projeto apontar pra fora do escopo.
+function realishPath(p) {
+  const abs = path.resolve(String(p));
+  try { return fs.realpathSync.native(abs); } catch {}
+  // arquivo/pastas ainda inexistentes: sobe até o ancestral existente, resolve
+  // symlink/junção dele e recoloca os segmentos que faltam.
+  const partes = [];
+  let cur = abs;
+  while (true) {
+    const pai = path.dirname(cur);
+    if (pai === cur) return abs;
+    partes.unshift(path.basename(cur));
+    cur = pai;
+    try { return path.join(fs.realpathSync.native(cur), ...partes); } catch {}
+  }
 }
 
 function pathInScope(scope, target) {
   if (!scope || !scope.projectPath) return false;
-  const norm = (s) => path.resolve(String(s)).toLowerCase().replace(/[\\/]+$/, '');
-  const b = norm(scope.projectPath), x = norm(target);
-  return x === b || x.startsWith(b + path.sep.toLowerCase()) || x.startsWith(b + '/') || x.startsWith(b + '\\');
+  const norm = (s) => {
+    const r = path.resolve(String(s)).replace(/[\\/]+$/, '');
+    return process.platform === 'win32' ? r.toLowerCase() : r;
+  };
+  const b = norm(realishPath(scope.projectPath)), x = norm(realishPath(target));
+  return x === b || x.startsWith(b + path.sep);
 }
 
 function scopePathError(scope, target) {
@@ -385,6 +408,51 @@ function createMcpServer(ctx, scope) {
     }
   });
 
+  server.registerTool('support_act', {
+    description: 'Age no mouse/teclado de outra máquina (ou desta) via agente de sessão: cursor, move, click, drag, scroll, type, key, wait. Use junto com screenshot pra ver a tela antes/depois. Toda ação real exige confirm:true -- primeiro rode com dry:true pra validar parâmetros/coordenadas sem efeito, confira o alvo e repita com confirm:true. Prefira ações pequenas e inofensivas; não digite senhas nem apague nada sem o usuário pedir.',
+    inputSchema: {
+      machine: z.string().optional(),
+      acao: z.enum(['cursor', 'move', 'click', 'drag', 'scroll', 'type', 'key', 'wait']),
+      x: z.number().optional(), y: z.number().optional(),
+      x1: z.number().optional(), y1: z.number().optional(),
+      x2: z.number().optional(), y2: z.number().optional(),
+      botao: z.number().optional(), vezes: z.number().optional(),
+      duracao_ms: z.number().optional(),
+      dx: z.number().optional(), dy: z.number().optional(),
+      texto: z.string().optional(),
+      teclas: z.array(z.string()).optional(),
+      ms: z.number().optional(),
+      dry: z.boolean().optional(),
+      confirm: z.boolean().optional(),
+      nota: z.string().optional(),
+    },
+  }, async (args) => {
+    try {
+      const merr = scopeMachineError(scope, args.machine);
+      if (merr) return err(merr);
+      const dry = args.dry === true;
+      if (!dry && args.confirm !== true) {
+        return err(`support_act: "${args.acao}" é uma ação real e exige confirm:true no mesmo chamado. Rode primeiro com dry:true pra validar parâmetros/coordenadas sem efeito, confira o alvo com screenshot e repita com confirm:true.`);
+      }
+      if (typeof args.texto === 'string' && args.texto.length > 4000) return err('support_act: texto longo demais (máx 4000 caracteres).');
+      const alvoInfo = await resolverMaquina(ctx, args.machine);
+      const body = { acao: args.acao, machine: alvoInfo.alvo || undefined, confirm: !dry };
+      for (const k of ['x', 'y', 'x1', 'y1', 'x2', 'y2', 'botao', 'vezes', 'duracao_ms', 'dx', 'dy', 'ms']) {
+        if (typeof args[k] === 'number' && Number.isFinite(args[k])) body[k] = args[k];
+      }
+      if (typeof args.texto === 'string') body.texto = args.texto;
+      if (Array.isArray(args.teclas)) body.teclas = args.teclas.slice(0, 6).map(t => String(t).slice(0, 40));
+      if (args.nota) body.nota = String(args.nota).slice(0, 200);
+      if (dry) body.dry = true;
+      const j = await postJson(`http://127.0.0.1:${ctx.port}/api/support/act`, ctx.token, body, 70000);
+      const quem = alvoInfo.dev?.hostname || (alvoInfo.alvo ? alvoInfo.alvo : 'esta máquina');
+      const resumo = Object.keys(j).filter(k => k !== 'ok').map(k => `${k}=${typeof j[k] === 'object' ? JSON.stringify(j[k]) : j[k]}`).join(' ');
+      return { content: [{ type: 'text', text: `support_act ${args.acao} em ${quem}${dry ? ' (dry)' : ''}: ${j.ok === false ? 'falhou' : 'ok'}${resumo ? ' · ' + resumo : ''}` }], isError: j.ok === false };
+    } catch (e) {
+      return { content: [{ type: 'text', text: `support_act falhou: ${String(e.message || e)}` }], isError: true };
+    }
+  });
+
   server.registerTool('read_file', {
     description: 'Lê um arquivo de texto de qualquer máquina da rede (caminho absoluto). Recusa arquivo binário -- pra binário use run_command (rz-bin/strings).',
     inputSchema: { path: z.string(), machine: z.string().optional() },
@@ -517,4 +585,4 @@ async function handleMcpRequest(req, res, ctx) {
   await transport.handleRequest(req, res);
 }
 
-module.exports = { handleMcpRequest, listAllProjects, dispatchToProject, transferProjectTo };
+module.exports = { handleMcpRequest, createMcpServer, pathInScope, listAllProjects, dispatchToProject, transferProjectTo };
